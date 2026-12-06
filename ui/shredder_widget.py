@@ -432,7 +432,9 @@ class ShredderWidget(QWidget):
     def _control_row_rect(self) -> QRectF:
         panel = self._head_inner_rect()
         row_top = self._lcd_rect().bottom() + _panel_gap()
-        return QRectF(panel.left() + 12.0, row_top, panel.width() - 24.0, 32.0)
+        # 增高模式长条框与选项高度，并留出底部边框空间
+        max_h = max(32.0, panel.bottom() - row_top - 6.0)
+        return QRectF(panel.left() + 12.0, row_top, panel.width() - 24.0, min(38.0, max_h))
 
     def _pick_btn_rect(self) -> QRectF:
         row = self._control_row_rect()
@@ -459,10 +461,10 @@ class ShredderWidget(QWidget):
 
     def _mode_selector_rects(self) -> list[tuple[str, QRectF]]:
         bar = self._selector_bar_rect()
+        # 上下左右内边距 pad 与选项间距 gap 保持一致；最左与最右选项紧贴左右内边距边界
         pad = 6.0
         gap = pad
         count = len(EFFECT_MODES)
-        # 最左与最右选项贴合左右内边距 pad，选项之间间距与内边距一致（均为 gap = pad）
         item_w = (bar.width() - pad * 2.0 - gap * (count - 1)) / count
         item_h = max(12.0, bar.height() - pad * 2.0)
         y = bar.top() + pad
@@ -862,8 +864,8 @@ class ShredderWidget(QWidget):
                 shadow_rect = r.adjusted(1.0, 0.5, -1.0, -0.5)
                 seg_path = QPainterPath()
                 seg_path.addRoundedRect(shadow_rect, 5.0, 5.0)
-                hover_fill = QColor("#090A0E")
-                hover_fill.setAlpha(int(95 * hover_factor))
+                hover_fill = QColor("#FDE68A")
+                hover_fill.setAlpha(int(68 * hover_factor))
                 painter.fillPath(seg_path, hover_fill)
 
             if active:

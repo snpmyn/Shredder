@@ -1170,33 +1170,34 @@ class ShredderWidget(QWidget):
         is_shredding = bool(self._papers)
 
         pulse = 0.5 + 0.5 * math.sin(self._clock.elapsed() * (0.014 if is_shredding else 0.005))
-        glow_r = radius + 4.0 + 2.0 * pulse
+        glow_r = radius + 4.0 + 1.5 * pulse
         glow_col = QColor(
             Theme.LED_HOVER if self._hover_drop else (Theme.LED_SHREDDING if is_shredding else Theme.LED_IDLE)
         )
-        glow_col.setAlpha(75 if (self._hover_drop or is_shredding) else 42)
+        glow_col.setAlpha(52 if (self._hover_drop or is_shredding) else 24)
         glow = QRadialGradient(cx, cy, glow_r)
-        glow.setColorAt(0.55, glow_col)
+        glow.setColorAt(0.6, glow_col)
         glow.setColorAt(1.0, QColor(0, 0, 0, 0))
         painter.fillRect(QRectF(0, 0, w, h), glow)
 
-        ball_grad = QRadialGradient(cx - radius * 0.32, cy - radius * 0.35, radius * 1.25)
-        ball_grad.setColorAt(0.0, QColor("#FFE082"))
-        ball_grad.setColorAt(0.38, Theme.FRAME_TOP)
-        ball_grad.setColorAt(0.78, Theme.FRAME_LOWER_MID)
-        ball_grad.setColorAt(1.0, QColor("#18102C"))
+        # 均匀过渡的径向渐变，色阶平缓、明暗自然
+        ball_grad = QRadialGradient(cx - radius * 0.16, cy - radius * 0.16, radius * 1.15)
+        ball_grad.setColorAt(0.0, QColor("#F78BB5"))
+        ball_grad.setColorAt(0.35, Theme.FRAME_TOP)
+        ball_grad.setColorAt(0.7, Theme.FRAME_LOWER_MID)
+        ball_grad.setColorAt(1.0, QColor("#3A56B8"))
 
         painter.setBrush(ball_grad)
         border_col = Theme.FRAME_HOVER_BORDER if self._hover_drop else Theme.FRAME_BORDER
-        painter.setPen(QPen(border_col, 1.8 if self._hover_drop else 1.4))
+        painter.setPen(QPen(border_col, 1.6 if self._hover_drop else 1.35))
         painter.drawEllipse(QPointF(cx, cy), radius, radius)
 
         painter.save()
-        painter.translate(cx - radius * 0.2, cy - radius * 0.4)
-        painter.rotate(-25.0)
+        painter.translate(cx - radius * 0.12, cy - radius * 0.36)
+        painter.rotate(-18.0)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 255, 255, 70))
-        painter.drawEllipse(QRectF(-radius * 0.32, -radius * 0.16, radius * 0.64, radius * 0.32))
+        painter.setBrush(QColor(255, 255, 255, 42))
+        painter.drawEllipse(QRectF(-radius * 0.28, -radius * 0.13, radius * 0.56, radius * 0.26))
         painter.restore()
 
         if is_shredding:

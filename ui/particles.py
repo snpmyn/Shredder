@@ -2,10 +2,12 @@ import math
 import random
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QRectF
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 
 from ui.theme import Theme
+
+TRAY_CORNER_RADIUS: float = 10.0
 
 
 @dataclass
@@ -41,24 +43,57 @@ class ConfettiStrip:
     phase: float
     kind: str = "strips"
     alpha: float = 255.0
+    curl: float = 0.0
 
 
 @dataclass
 class PileGrain:
-    norm_x: float
+    # 固定托盘坐标，落定后不再随高度曲线整体重排
+    x: float
+    y: float
     height_px: float
     color: QColor
     shade_color: QColor
     kind: str
     tilt: float
-    jitter_y: float = 0.0
+    scale_w: float = 1.0
+    scale_h: float = 1.0
+    depth: float = 1.0
+    curve: float = 0.0
+
+
+def _make_grain_at(
+        x: float,
+        y: float,
+        effect_mode: str,
+        color: QColor,
+        shade_color: QColor,
+        depth: float = 1.0,
+) -> PileGrain:
+    darken_factor = int(102 + (1.0 - depth) * 24)
+    lit = QColor(color).darker(darken_factor) if depth < 0.85 else QColor(color)
+    shd = QColor(shade_color).darker(darken_factor + 12) if depth < 0.85 else QColor(shade_color)
+    is_confetti = effect_mode == "confetti"
+    return PileGrain(
+        x=x,
+        y=y,
+        height_px=random.uniform(3.2, 5.6) if is_confetti else random.uniform(4.2, 8.0),
+        color=lit,
+        shade_color=shd,
+        kind="confetti" if is_confetti else "strips",
+        tilt=random.uniform(-65.0, 65.0) if is_confetti else random.uniform(-32.0, 32.0),
+        scale_w=random.uniform(1.05, 1.5) if is_confetti else random.uniform(1.45, 2.05),
+        scale_h=random.uniform(1.0, 1.4) if is_confetti else random.uniform(1.0, 1.4),
+        depth=depth,
+        curve=random.uniform(-1.6, 1.6) if is_confetti else random.uniform(-3.0, 3.0),
+    )
 
 
 class DebrisPile:
-    """底部托盘碎屑堆积层（由碎纸屑交错层叠出的实体纸堆）"""
+    """底部托盘碎屑堆积层（已落颗粒固定不重排、新屑补充到上方、超下方大框2/3高度清空当前一半）"""
 
-    def __init__(self, columns: int = 44, max_pile_height: float = 42.0) -> None:
-        self.columns = max(12, columns)
+    def __init__(self, columns: int = 48, max_pile_height: float = 240.0) -> None:
+        self.columns = max(16, columns)
         self.max_pile_height = max_pile_height
         self.heights: list[float] = [0.0] * self.columns
         self.grains: list[PileGrain] = []
@@ -67,35 +102,136 @@ class DebrisPile:
         self.heights = [0.0] * self.columns
         self.grains.clear()
 
-    def deposit_at(self, tray: QRectF, x: float, effect_mode: str, color: QColor, shade_color: QColor) -> None:
-        inner_left = tray.left() + 10.0
-        inner_right = tray.right() - 10.0
-        span = max(1.0, inner_right - inner_left)
-        norm_x = max(0.0, min(0.9999, (x - inner_left) / span))
-        col = int(norm_x * self.columns)
+    def _two_thirds_limit(self, tray: QRectF) -> float:
+        """下方大框高度的 2/3"""
+        tray_h = max(0.0, tray.height())
+        return min(self.max_pile_height, tray_h * (2.0 / 3.0))
 
-        grow_base = 2.4 if effect_mode == "confetti" else (1.4 if effect_mode == "vaporize" else 1.9)
-        for offset in (-2, -1, 0, 1, 2):
+    def _trim_excess_if_needed(self, tray: QRectF) -> None:
+        """当堆积超过下方大框高度的 2/3 时，清空当前现有堆积的一半"""
+        limit_h = self._two_thirds_limit(tray)
+        if limit_h <= 0.0:
+            return
+        peak_h = max(self.heights) if self.heights else 0.0
+        if peak_h <= limit_h:
+            return
+
+        # 1. 现有高度减半（清空一半高度）
+        new_heights = [h * 0.5 for h in self.heights]
+        new_peak_h = max(new_heights) if new_heights else 0.0
+        self.heights = new_heights
+
+        # 2. 清空当前现有颗粒的一半（保留靠下的一半，并按减半比例下沉到新堆高内）
+        if self.grains:
+            bottom_y = tray.bottom()
+            # 按 y 从大到小排（越靠下 y 越大），取一半作为保留的底层碎屑
+            sorted_by_y = sorted(self.grains, key=lambda g: g.y, reverse=True)
+            keep_count = max(1, len(sorted_by_y) // 2)
+            kept_raw = sorted_by_y[:keep_count]
+
+            scale = (new_peak_h / peak_h) if peak_h > 1e-6 else 0.5
+            kept_adjusted: list[PileGrain] = []
+            for g in kept_raw:
+                dist_from_bottom = max(0.0, bottom_y - g.y)
+                new_y = min(bottom_y - 1.5, bottom_y - dist_from_bottom * scale)
+                kept_adjusted.append(
+                    PileGrain(
+                        x=g.x,
+                        y=new_y,
+                        height_px=g.height_px,
+                        color=g.color,
+                        shade_color=g.shade_color,
+                        kind=g.kind,
+                        tilt=g.tilt,
+                        scale_w=g.scale_w,
+                        scale_h=g.scale_h,
+                        depth=g.depth,
+                        curve=g.curve,
+                    )
+                )
+            self.grains = kept_adjusted
+
+    def trim_excess_if_needed(self, tray: QRectF) -> None:
+        """公开接口：超过下方大框 2/3 高度时清空当前现有堆积的一半"""
+        self._trim_excess_if_needed(tray)
+
+    def _smooth_column_height(self, idx: int) -> float:
+        """平滑相邻列高度，避免出现尖锐波浪"""
+        if not self.heights:
+            return 0.0
+        idx = max(0, min(self.columns - 1, idx))
+        total_w = 0.0
+        total_h = 0.0
+        for offset in (-3, -2, -1, 0, 1, 2, 3):
+            n_idx = idx + offset
+            if 0 <= n_idx < self.columns:
+                dist = abs(offset)
+                w = 1.0 if dist == 0 else (0.78 if dist == 1 else (0.52 if dist == 2 else 0.25))
+                total_w += w
+                total_h += self.heights[n_idx] * w
+        return total_h / max(1e-6, total_w)
+
+    def surface_y_at(self, tray: QRectF, x: float) -> float:
+        span = max(1.0, tray.width())
+        norm_x = max(0.0, min(0.9999, (x - tray.left()) / span))
+        col_idx = min(self.columns - 1, max(0, int(norm_x * self.columns)))
+        return tray.bottom() - self._smooth_column_height(col_idx)
+
+    def deposit_at(self, tray: QRectF, x: float, effect_mode: str, color: QColor, shade_color: QColor) -> None:
+        inner_left = tray.left()
+        inner_right = tray.right()
+        bottom_y = tray.bottom()
+        span = max(1.0, inner_right - inner_left)
+
+        clamped_x = max(inner_left + 2.0, min(inner_right - 2.0, x))
+        norm_x = max(0.0, min(0.9999, (clamped_x - inner_left) / span))
+        col = int(norm_x * self.columns)
+        kind = "confetti" if effect_mode == "confetti" else "strips"
+
+        cur_surf_y = self.surface_y_at(tray, clamped_x)
+
+        grow_base = 1.85 if kind == "confetti" else 1.7
+        for offset in (-4, -3, -2, -1, 0, 1, 2, 3, 4):
             idx = col + offset
             if 0 <= idx < self.columns:
-                weight = 1.0 if offset == 0 else (0.58 if abs(offset) == 1 else 0.25)
+                dist = abs(offset)
+                weight = (
+                    1.0
+                    if dist == 0
+                    else (0.82 if dist == 1 else (0.58 if dist == 2 else (0.34 if dist == 3 else 0.16)))
+                )
                 self.heights[idx] = min(
                     self.max_pile_height,
-                    self.heights[idx] + grow_base * weight * random.uniform(0.7, 1.3),
+                    self.heights[idx] + grow_base * weight * random.uniform(0.94, 1.06),
                 )
 
-        if len(self.grains) < 280:
+        new_surf_y = self.surface_y_at(tray, clamped_x)
+        top_y = min(cur_surf_y, new_surf_y)
+        bot_y = max(cur_surf_y, new_surf_y)
+
+        extra_count = 4 if kind == "confetti" else 3
+        for i in range(extra_count):
+            gx = max(
+                inner_left + 1.0,
+                min(inner_right - 1.0, clamped_x + random.uniform(-7.5, 7.5)),
+            )
+            t = i / max(1, extra_count - 1)
+            gy = top_y - random.uniform(0.0, 2.5) + t * max(1.0, (bot_y - top_y))
+            gy = max(tray.top() + 2.0, min(bottom_y - 1.5, gy))
+            depth = random.uniform(0.65, 1.0)
             self.grains.append(
-                PileGrain(
-                    norm_x=norm_x,
-                    height_px=random.uniform(3.0, 7.5),
-                    color=QColor(color),
-                    shade_color=QColor(shade_color),
-                    kind=effect_mode,
-                    tilt=random.uniform(-42.0, 42.0),
-                    jitter_y=random.uniform(-1.5, 1.5),
+                _make_grain_at(
+                    gx,
+                    gy,
+                    kind,
+                    color,
+                    shade_color,
+                    depth=depth,
                 )
             )
+
+        # 落屑并补充后，若超过下方大框高度的 2/3，则清空当前现有堆积的一半
+        self._trim_excess_if_needed(tray)
 
     @staticmethod
     def _draw_single_grain(
@@ -106,92 +242,113 @@ class DebrisPile:
             kind: str,
             color: QColor,
             shade_color: QColor,
-            depth_scale: float = 1.0,
+            scale_w: float = 1.0,
+            scale_h: float = 1.0,
+            depth: float = 1.0,
+            curve: float = 0.0,
     ) -> None:
         painter.save()
         painter.translate(gx, gy)
         painter.rotate(tilt)
+        alpha_scale = max(0.92, min(1.0, 0.92 + 0.08 * depth))
+
         if kind == "confetti":
-            s = 4.2 * depth_scale
-            painter.setPen(QPen(shade_color.darker(125), 0.7))
-            painter.setBrush(color)
-            painter.drawRect(QRectF(-s / 2.0, -s / 2.0, s, s))
-        elif kind == "vaporize":
-            r = 2.5 * depth_scale
+            w = 4.6 * scale_w
+            h = 3.8 * scale_h
             c = QColor(color)
-            c.setAlpha(int(215 * depth_scale))
-            painter.setPen(Qt.PenStyle.NoPen)
+            c.setAlpha(int(255 * alpha_scale))
+            edge = QColor(shade_color.darker(128))
+            edge.setAlpha(int(215 * alpha_scale))
+            grain_path = QPainterPath()
+            grain_path.moveTo(-w * 0.5, -h * 0.45 + curve * 0.25)
+            grain_path.lineTo(w * 0.5, -h * 0.5)
+            grain_path.lineTo(w * 0.44, h * 0.5 + curve * 0.25)
+            grain_path.lineTo(-w * 0.46, h * 0.45)
+            grain_path.closeSubpath()
+            painter.setPen(QPen(edge, 0.6))
             painter.setBrush(c)
-            painter.drawEllipse(QPointF(0.0, 0.0), r, r)
-        elif kind == "reel":
-            h_len = 4.4 * depth_scale
-            painter.setPen(
-                QPen(
-                    color,
-                    max(1.2, 1.6 * depth_scale),
-                    Qt.PenStyle.SolidLine,
-                    Qt.PenCapStyle.RoundCap,
-                )
-            )
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawLine(QPointF(-h_len, 0.0), QPointF(h_len, 0.0))
+            painter.drawPath(grain_path)
         else:
-            hw = 2.3 * depth_scale
-            hh = 4.8 * depth_scale
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(color)
-            painter.drawRect(QRectF(-hw, -hh, hw, hh * 2.0))
-            painter.setBrush(shade_color)
-            painter.drawRect(QRectF(0.0, -hh, hw, hh * 2.0))
+            hw = 6.6 * scale_w
+            hh = 2.6 * scale_h
+            lit = QColor(color)
+            lit.setAlpha(int(255 * alpha_scale))
+            shd = QColor(shade_color)
+            shd.setAlpha(int(255 * alpha_scale))
+            edge = QColor(shade_color.darker(132))
+            edge.setAlpha(int(175 * alpha_scale))
+
+            left_strip = QPainterPath()
+            left_strip.moveTo(-hw, -hh * 0.75)
+            left_strip.quadTo(-hw * 0.5, -hh - curve * 0.45, 0.0, -hh * 0.85)
+            left_strip.lineTo(0.0, hh * 0.85)
+            left_strip.quadTo(-hw * 0.5, hh - curve * 0.45, -hw, hh * 0.75)
+            left_strip.closeSubpath()
+
+            right_strip = QPainterPath()
+            right_strip.moveTo(0.0, -hh * 0.85)
+            right_strip.quadTo(hw * 0.5, -hh + curve * 0.45, hw, -hh * 0.75)
+            right_strip.lineTo(hw, hh * 0.75)
+            right_strip.quadTo(hw * 0.5, hh + curve * 0.45, 0.0, hh * 0.85)
+            right_strip.closeSubpath()
+
+            painter.setPen(QPen(edge, 0.55))
+            painter.setBrush(lit)
+            painter.drawPath(left_strip)
+            painter.setBrush(shd)
+            painter.drawPath(right_strip)
         painter.restore()
 
     def draw(self, painter: QPainter, tray: QRectF) -> None:
-        if max(self.heights) <= 0.2 and not self.grains:
+        smoothed = [self._smooth_column_height(i) for i in range(self.columns)]
+        max_h = max(smoothed) if smoothed else 0.0
+        if max_h <= 0.2 and not self.grains:
             return
 
-        inner_left = tray.left() + 10.0
-        inner_right = tray.right() - 10.0
-        bottom_y = tray.bottom() - 4.0
+        inner_left = tray.left()
+        inner_right = tray.right()
+        bottom_y = tray.bottom()
         span = max(1.0, inner_right - inner_left)
-        step = span / self.columns
 
         painter.save()
-        painter.setClipRect(tray.adjusted(4, 2, -4, -4))
+        tray_clip = QPainterPath()
+        tray_clip.addRoundedRect(tray, TRAY_CORNER_RADIUS, TRAY_CORNER_RADIUS)
+        painter.setClipPath(tray_clip)
 
-        # 1. 下层暗色碎屑填充（替代灰块底座，营造纸堆厚度）
-        if max(self.heights) > 0.2:
-            smoothed: list[float] = []
-            for i in range(self.columns):
-                prev_h = self.heights[i - 1] if i > 0 else self.heights[i]
-                cur_h = self.heights[i]
-                next_h = self.heights[i + 1] if i + 1 < self.columns else self.heights[i]
-                smoothed.append(0.22 * prev_h + 0.56 * cur_h + 0.22 * next_h)
+        # 底部实心底衬：仅托底防止最底部漏出托盘背景
+        if max_h > 0.2:
+            base_h = min(10.0, max_h * 0.45)
+            base_rect = QRectF(inner_left, bottom_y - base_h, span, base_h + 2.0)
+            painter.fillRect(base_rect, QColor("#252A36"))
 
-            for i, h_val in enumerate(smoothed):
-                if h_val <= 1.0:
-                    continue
-                cx = inner_left + (i + 0.5) * step
-                rows = max(1, int(h_val // 4.2))
-                for r_idx in range(rows):
-                    frac = (r_idx + 0.5) / max(1, rows)
-                    gy = bottom_y - frac * max(2.0, h_val - 2.0)
-                    gx = cx + math.sin(i * 1.9 + r_idx * 2.3) * (step * 0.42)
-                    tilt = math.cos(i * 1.3 + r_idx * 1.7) * 36.0
-                    base_g = self.grains[(i * 7 + r_idx * 13) % len(self.grains)] if self.grains else None
-                    lit = base_g.color.darker(155) if base_g else QColor("#52586A")
-                    shd = base_g.shade_color.darker(175) if base_g else QColor("#363B48")
-                    kind = base_g.kind if base_g else "strips"
-                    self._draw_single_grain(painter, gx, gy, tilt, kind, lit, shd, depth_scale=0.88)
-
-        # 2. 堆积表层彩色碎屑细节
+        # 直接按已落定颗粒的固定坐标绘制，每次只补充新碎屑，不再整堆重排
         for g in self.grains:
-            gx = inner_left + g.norm_x * span
-            col_idx = min(self.columns - 1, max(0, int(g.norm_x * self.columns)))
-            surface_y = bottom_y - self.heights[col_idx]
-            gy = min(bottom_y - 1.5, surface_y + g.jitter_y)
-            self._draw_single_grain(painter, gx, gy, g.tilt, g.kind, g.color, g.shade_color, depth_scale=1.0)
+            if g.y < tray.top() + 1.0:
+                continue
+            self._draw_single_grain(
+                painter,
+                g.x,
+                g.y,
+                g.tilt,
+                g.kind,
+                g.color,
+                g.shade_color,
+                scale_w=g.scale_w,
+                scale_h=g.scale_h,
+                depth=g.depth,
+                curve=g.curve,
+            )
 
         painter.restore()
+
+
+def _top_entry_y(tray: QRectF, span_px: float = 16.0) -> float:
+    """下方大框顶部出屑口处生成，确保清晰从托盘顶部向下落下"""
+    start_y = tray.top() + 2.0
+    end_y = min(tray.bottom() - 4.0, start_y + max(4.0, span_px))
+    if end_y <= start_y:
+        return start_y
+    return random.uniform(start_y, end_y)
 
 
 def spawn_strips_for_mode(
@@ -200,109 +357,63 @@ def spawn_strips_for_mode(
         effect_mode: str,
         count: int,
         success: bool,
+        pile: DebrisPile | None = None,
 ) -> None:
     if not success:
         return
 
-    tray_left = tray.left() + 12.0
-    tray_right = tray.right() - 12.0
-    tray_top_y = tray.top() + 8.0
-    tray_span_y = max(24.0, tray.height() * 0.35)
+    if pile is not None:
+        pile.trim_excess_if_needed(tray)
+
+    tray_left = tray.left()
+    tray_right = tray.right()
+    palette = Theme.SUCCESS_STRIPS
 
     if effect_mode == "confetti":
-        actual_count = count * 2
-        palette = Theme.SUCCESS_STRIPS
+        actual_count = max(10, int(count * 2.2))
         for _ in range(actual_count):
             base_col = random.choice(palette)
+            sx = random.uniform(tray_left + 6.0, tray_right - 6.0)
             strips.append(
                 ConfettiStrip(
-                    x=random.uniform(tray_left + 6.0, tray_right - 6.0),
-                    y=tray_top_y + random.uniform(0.0, tray_span_y),
-                    vx=random.uniform(-2.4, 2.4),
-                    vy=random.uniform(0.8, 2.4),
-                    w=random.uniform(3.4, 5.2),
-                    h=random.uniform(3.4, 5.5),
-                    angle=random.uniform(-45, 45),
-                    v_angle=random.uniform(-8.0, 8.0),
+                    x=sx,
+                    y=_top_entry_y(tray, span_px=18.0),
+                    vx=random.uniform(-32.0, 32.0),
+                    vy=random.uniform(36.0, 68.0),
+                    w=random.uniform(3.2, 5.0),
+                    h=random.uniform(3.0, 4.8),
+                    angle=random.uniform(-65.0, 65.0),
+                    v_angle=random.uniform(-220.0, 220.0),
                     color=base_col,
-                    shade_color=base_col.darker(130),
+                    shade_color=base_col.darker(132),
                     phase=random.uniform(0.0, math.tau),
                     kind="confetti",
                     alpha=255.0,
+                    curl=random.uniform(-1.2, 1.2),
                 )
             )
         return
 
-    if effect_mode == "vaporize":
-        actual_count = count + 14
-        glow_palette = [QColor("#F7C948"), QColor("#F25292"), QColor("#34D9BE")]
-        for _ in range(actual_count):
-            base_col = random.choice(glow_palette)
-            strips.append(
-                ConfettiStrip(
-                    x=random.uniform(tray_left + 8.0, tray_right - 8.0),
-                    y=tray_top_y + random.uniform(2.0, tray_span_y + 12.0),
-                    vx=random.uniform(-2.0, 2.0),
-                    vy=random.uniform(68.0, 118.0),
-                    w=random.uniform(3.2, 5.8),
-                    h=random.uniform(3.2, 5.8),
-                    angle=0.0,
-                    v_angle=0.0,
-                    color=base_col,
-                    shade_color=base_col,
-                    phase=random.uniform(0.0, math.tau),
-                    kind="vaporize",
-                    alpha=245.0,
-                )
-            )
-        return
-
-    if effect_mode == "reel":
-        palette = [
-            QColor("#F25292"),
-            QColor("#38A3E8"),
-            QColor("#F7C948"),
-            QColor("#B37FEB"),
-        ]
-        for _ in range(count):
-            base_col = random.choice(palette)
-            strips.append(
-                ConfettiStrip(
-                    x=random.uniform(tray_left + 6.0, tray_right - 6.0),
-                    y=tray_top_y + random.uniform(0.0, tray_span_y),
-                    vx=random.uniform(-2.0, 2.0),
-                    vy=random.uniform(0.7, 2.0),
-                    w=random.uniform(3.4, 5.4),
-                    h=random.uniform(15.0, 24.0),
-                    angle=random.uniform(-35, 35),
-                    v_angle=random.uniform(-7.0, 7.0),
-                    color=base_col,
-                    shade_color=base_col.darker(130),
-                    phase=random.uniform(0.0, math.tau),
-                    kind="reel",
-                    alpha=255.0,
-                )
-            )
-        return
-
-    palette = Theme.SUCCESS_STRIPS
-    for _ in range(count):
+    actual_count = max(8, count)
+    for _ in range(actual_count):
         base_col = random.choice(palette)
+        sx = random.uniform(tray_left + 6.0, tray_right - 6.0)
         strips.append(
             ConfettiStrip(
-                x=random.uniform(tray_left + 6.0, tray_right - 6.0),
-                y=tray_top_y + random.uniform(0.0, tray_span_y),
-                vx=random.uniform(-1.8, 1.8),
-                vy=random.uniform(0.8, 2.2),
-                w=random.uniform(4.4, 7.4),
-                h=random.uniform(11.0, 19.0),
-                angle=random.uniform(-26, 26),
-                v_angle=random.uniform(-5.5, 5.5),
+                x=sx,
+                y=_top_entry_y(tray, span_px=16.0),
+                vx=random.uniform(-16.0, 16.0),
+                vy=random.uniform(30.0, 56.0),
+                w=random.uniform(3.4, 5.2),
+                h=random.uniform(13.0, 21.0),
+                angle=random.uniform(-22.0, 22.0),
+                v_angle=random.uniform(-95.0, 95.0),
                 color=base_col,
-                shade_color=base_col.darker(125),
+                shade_color=base_col.darker(128),
                 phase=random.uniform(0.0, math.tau),
                 kind="strips",
                 alpha=255.0,
+                curl=random.uniform(-2.6, 2.6),
             )
         )
 
@@ -316,40 +427,45 @@ def step_strips(
     if not strips:
         return False
 
-    tray_bottom_y = tray.bottom() - 4.0
-    tray_left = tray.left() + 10.0
-    tray_right = tray.right() - 10.0
+    if pile is not None:
+        pile.trim_excess_if_needed(tray)
+
+    tray_bottom_y = tray.bottom()
+    tray_left = tray.left()
+    tray_right = tray.right()
 
     for strip in list(strips):
-        if strip.kind == "vaporize":
-            strip.phase += 7.5 * dt
-            strip.x += (strip.vx * 55.0 + math.sin(strip.phase) * 28.0 * dt) * dt
-            strip.x = max(tray_left + 4.0, min(tray_right - 4.0, strip.x))
-            strip.y += strip.vy * dt
-            strip.alpha -= 110.0 * dt
-            if strip.y >= tray_bottom_y:
-                if pile is not None and strip.alpha > 40:
-                    pile.deposit_at(tray, strip.x, strip.kind, strip.color, strip.shade_color)
-                strips.remove(strip)
-            elif strip.alpha <= 0:
-                strips.remove(strip)
-            continue
+        is_confetti = strip.kind == "confetti"
+        target_y = pile.surface_y_at(tray, strip.x) if pile is not None else tray_bottom_y
+        if target_y <= tray.top() + 12.0 and pile is not None:
+            pile.trim_excess_if_needed(tray)
+            target_y = pile.surface_y_at(tray, strip.x)
 
-        sway_amp = 48.0 if strip.kind == "reel" else (22.0 if strip.kind == "confetti" else 34.0)
-        drift_speed = 92.0 if strip.kind == "reel" else (125.0 if strip.kind == "confetti" else 108.0)
-        strip.phase += (10.0 if strip.kind == "reel" else 8.2) * dt
-        sway = math.sin(strip.phase) * sway_amp * dt
-        strip.x += (strip.vx * 45.0 + sway) * dt
-        strip.x = max(tray_left + 4.0, min(tray_right - 4.0, strip.x))
-        strip.y += (strip.vy * 22.0 + drift_speed) * dt
-        strip.angle += strip.v_angle * 45.0 * dt
-        strip.alpha -= 78.0 * dt
+        g_acc = 260.0 if is_confetti else 220.0
+        drag = math.exp(-1.45 * dt) if is_confetti else math.exp(-1.65 * dt)
+        strip.vy = min(240.0 if is_confetti else 205.0, strip.vy * drag + g_acc * dt)
+        strip.vx *= math.exp(-2.3 * dt if is_confetti else -2.0 * dt)
 
-        if strip.y >= tray_bottom_y:
-            if pile is not None and strip.alpha > 45:
+        sway_freq = 11.5 if is_confetti else 7.6
+        sway_amp = 38.0 if is_confetti else 32.0
+        strip.phase += sway_freq * dt
+        flutter_vx = math.cos(strip.phase) * sway_amp
+
+        strip.x += (strip.vx + flutter_vx) * dt
+        if strip.x < tray_left:
+            strip.x = tray_left
+            strip.vx = abs(strip.vx) * 0.45
+        elif strip.x > tray_right:
+            strip.x = tray_right
+            strip.vx = -abs(strip.vx) * 0.45
+
+        strip.y += strip.vy * dt
+        strip.angle += strip.v_angle * dt
+        strip.v_angle *= math.exp(-1.3 * dt if is_confetti else -1.1 * dt)
+
+        if strip.y >= target_y:
+            if pile is not None:
                 pile.deposit_at(tray, strip.x, strip.kind, strip.color, strip.shade_color)
-            strips.remove(strip)
-        elif strip.alpha <= 0:
             strips.remove(strip)
 
     return True
@@ -360,7 +476,9 @@ def draw_strips(painter: QPainter, strips: list[ConfettiStrip], tray_rect: QRect
         return
 
     painter.save()
-    painter.setClipRect(tray_rect.adjusted(4, 2, -4, -4))
+    tray_clip = QPainterPath()
+    tray_clip.addRoundedRect(tray_rect, TRAY_CORNER_RADIUS, TRAY_CORNER_RADIUS)
+    painter.setClipPath(tray_clip)
     for strip in strips:
         painter.save()
         painter.translate(strip.x, strip.y)
@@ -371,29 +489,35 @@ def draw_strips(painter: QPainter, strips: list[ConfettiStrip], tray_rect: QRect
         dark_col = QColor(strip.shade_color)
         dark_col.setAlpha(alpha_val)
 
-        if strip.kind == "vaporize":
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(lit_col)
-            painter.drawEllipse(QPointF(0.0, 0.0), strip.w * 0.6, strip.h * 0.6)
-        elif strip.kind == "confetti":
-            half_w = strip.w / 2.0
-            half_h = strip.h / 2.0
-            painter.fillRect(QRectF(-half_w, -half_h, strip.w, strip.h), lit_col)
-            painter.setPen(QPen(dark_col, 0.7))
-            painter.drawRect(QRectF(-half_w, -half_h, strip.w, strip.h))
-        elif strip.kind == "reel":
-            half_w = strip.w / 2.0
-            half_h = strip.h / 2.0
-            wave = QPainterPath()
-            wave.moveTo(-half_w * 0.5, -half_h)
-            wave.cubicTo(half_w * 1.4, -half_h * 0.35, -half_w * 1.4, half_h * 0.35, half_w * 0.5, half_h)
-            painter.setPen(QPen(lit_col, max(1.6, strip.w * 0.55), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPath(wave)
+        half_w = strip.w / 2.0
+        half_h = strip.h / 2.0
+        if strip.kind == "confetti":
+            chip = QPainterPath()
+            chip.moveTo(-half_w, -half_h + strip.curl * 0.3)
+            chip.lineTo(half_w, -half_h)
+            chip.lineTo(half_w * 0.9, half_h + strip.curl * 0.3)
+            chip.lineTo(-half_w * 0.9, half_h)
+            chip.closeSubpath()
+            painter.fillPath(chip, lit_col)
+            painter.setPen(QPen(dark_col, 0.75))
+            painter.drawPath(chip)
         else:
-            half_w = strip.w / 2.0
-            half_h = strip.h / 2.0
-            painter.fillRect(QRectF(-half_w, -half_h, half_w, strip.h), lit_col)
-            painter.fillRect(QRectF(0.0, -half_h, half_w, strip.h), dark_col)
+            bend = strip.curl * 0.55
+            left_half = QPainterPath()
+            left_half.moveTo(-half_w, -half_h)
+            left_half.quadTo(-half_w + bend, 0.0, -half_w, half_h)
+            left_half.lineTo(0.0, half_h)
+            left_half.quadTo(bend, 0.0, 0.0, -half_h)
+            left_half.closeSubpath()
+
+            right_half = QPainterPath()
+            right_half.moveTo(0.0, -half_h)
+            right_half.quadTo(bend, 0.0, 0.0, half_h)
+            right_half.lineTo(half_w, half_h)
+            right_half.quadTo(half_w + bend, 0.0, half_w, -half_h)
+            right_half.closeSubpath()
+
+            painter.fillPath(left_half, lit_col)
+            painter.fillPath(right_half, dark_col)
         painter.restore()
     painter.restore()

@@ -57,8 +57,8 @@ def _panel_gap() -> float:
 class ShredderWidget(QWidget):
     def __init__(self, custom_wav_path: str | None = None) -> None:
         super().__init__()
-        self.setWindowTitle("桌面粉碎器")
-        self._settings = QSettings("ShredderPro", "DesktopShredder")
+        self.setWindowTitle("粉碎器")
+        self._settings = QSettings("ShredderPro", "shredder")
         self._mini_mode: bool = False
         self._ball_mode: bool = False
         self._auto_dock_after_shred: bool = False
@@ -535,29 +535,44 @@ class ShredderWidget(QWidget):
         if pressed:
             r.translate(0.0, 1.2)
         compact = r.width() < 18
-        pad = 3.2 if compact else 5.2
+        pad = 3.4 if compact else 5.5
         inner = r.adjusted(pad, pad, -pad, -pad)
-        lw = 1.2 if compact else 1.45
-        pen = QPen(
+        lw = 1.25 if compact else 1.5
+
+        # 右侧竖向吸附线（两端圆角）
+        edge_x = inner.right() - (0.6 if compact else 1.0)
+        v_pen = QPen(
             QColor("#FFFFFF"),
             lw,
             Qt.PenStyle.SolidLine,
             Qt.PenCapStyle.RoundCap,
             Qt.PenJoinStyle.RoundJoin,
         )
-        painter.setPen(pen)
+        painter.setPen(v_pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-
-        edge_x = inner.right() - (0.6 if compact else 1.0)
         painter.drawLine(QPointF(edge_x, inner.top()), QPointF(edge_x, inner.bottom()))
 
+        # 左侧吸附圆点 + 两端圆角的短横线
         mid_y = inner.center().y()
-        start_x = inner.left()
-        tip_x = edge_x - (2.4 if compact else 3.2)
-        head = 2.0 if compact else 2.8
-        painter.drawLine(QPointF(start_x, mid_y), QPointF(tip_x, mid_y))
-        painter.drawLine(QPointF(tip_x - head, mid_y - head), QPointF(tip_x, mid_y))
-        painter.drawLine(QPointF(tip_x - head, mid_y + head), QPointF(tip_x, mid_y))
+        dot_r = 1.5 if compact else 2.1
+        dot_cx = inner.left() + dot_r + (0.4 if compact else 0.8)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawEllipse(QPointF(dot_cx, mid_y), dot_r, dot_r)
+
+        h_pen = QPen(
+            QColor("#FFFFFF"),
+            lw,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+        painter.setPen(h_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        h_start_x = dot_cx + dot_r + (1.6 if compact else 2.2)
+        h_end_x = edge_x - (1.8 if compact else 2.4)
+        if h_end_x > h_start_x:
+            painter.drawLine(QPointF(h_start_x, mid_y), QPointF(h_end_x, mid_y))
 
     @staticmethod
     def _draw_close_icon(painter: QPainter, rect: QRectF, pressed: bool = False) -> None:
@@ -1322,7 +1337,7 @@ class ShredderWidget(QWidget):
                 mode_rect.height(),
             ),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            "SHREDDER PRO",
+            "SHREDDER",
         )
 
         self._draw_top_button_base(

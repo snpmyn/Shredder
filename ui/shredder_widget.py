@@ -1261,44 +1261,63 @@ class ShredderWidget(QWidget):
     def _paint_edge_ball(self, painter: QPainter) -> None:
         w, h = float(self.width()), float(self.height())
         cx, cy = w / 2.0, h / 2.0
-        radius = min(w, h) / 2.0 - 5.0
+        radius = min(w, h) / 2.0 - 4.0
         is_shredding = bool(self._papers)
 
-        pulse = 0.5 + 0.5 * math.sin(self._clock.elapsed() * (0.014 if is_shredding else 0.005))
-        glow_r = radius + 4.0 + 1.5 * pulse
-        glow_col = QColor(
-            Theme.LED_HOVER if self._hover_drop else (Theme.LED_SHREDDING if is_shredding else Theme.LED_IDLE)
-        )
-        glow_col.setAlpha(52 if (self._hover_drop or is_shredding) else 24)
-        glow = QRadialGradient(cx, cy, glow_r)
-        glow.setColorAt(0.6, glow_col)
-        glow.setColorAt(1.0, QColor(0, 0, 0, 0))
-        painter.fillRect(QRectF(0, 0, w, h), glow)
-
-        ball_grad = QRadialGradient(cx - radius * 0.16, cy - radius * 0.16, radius * 1.15)
-        ball_grad.setColorAt(0.0, QColor("#F78BB5"))
-        ball_grad.setColorAt(0.35, Theme.FRAME_TOP)
-        ball_grad.setColorAt(0.7, Theme.FRAME_LOWER_MID)
-        ball_grad.setColorAt(1.0, QColor("#3A56B8"))
-
-        painter.setBrush(ball_grad)
-        border_col = Theme.FRAME_HOVER_BORDER if self._hover_drop else Theme.FRAME_BORDER
-        painter.setPen(QPen(border_col, 1.6 if self._hover_drop else 1.35))
-        painter.drawEllipse(QPointF(cx, cy), radius, radius)
-
         painter.save()
-        painter.translate(cx - radius * 0.12, cy - radius * 0.36)
-        painter.rotate(-18.0)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 255, 255, 42))
-        painter.drawEllipse(QRectF(-radius * 0.28, -radius * 0.13, radius * 0.56, radius * 0.26))
+        clip_path = QPainterPath()
+        clip_path.addEllipse(QPointF(cx, cy), radius, radius)
+        painter.setClipPath(clip_path)
+
+        # 1. 斜向主渐变：谷歌蓝 -> 翡翠绿 -> 琥珀黄 -> 邮箱红，平缓铺开不堆色
+        main_grad = QLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius)
+        main_grad.setColorAt(0.00, QColor("#4285F4"))
+        main_grad.setColorAt(0.35, QColor("#34A853"))
+        main_grad.setColorAt(0.68, QColor("#FBBC05"))
+        main_grad.setColorAt(1.00, QColor("#EA4335"))
+        painter.fillRect(QRectF(cx - radius, cy - radius, radius * 2, radius * 2), main_grad)
+
+        # 2. 轻柔暗角压出球体“厚重感”，保留中间色彩饱满度
+        vignette = QRadialGradient(cx - radius * 0.18, cy - radius * 0.18, radius * 1.25)
+        vignette.setColorAt(0.00, QColor(255, 255, 255, 28))
+        vignette.setColorAt(0.65, QColor(15, 20, 38, 18))
+        vignette.setColorAt(1.00, QColor(12, 16, 32, 125))
+        painter.fillRect(QRectF(cx - radius, cy - radius, radius * 2, radius * 2), vignette)
+
+        # 3. 顶部克制高光弧线，增加立体光泽
+        top_shine = QLinearGradient(0, cy - radius, 0, cy - radius * 0.25)
+        top_shine.setColorAt(0.0, QColor(255, 255, 255, 58))
+        top_shine.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.fillRect(QRectF(cx - radius, cy - radius, radius * 2, radius * 0.75), top_shine)
+
+        # 4. 内侧细微光边，缓和外圈与球面的交界
+        inner_rim = QPen(QColor(255, 255, 255, 36), 1.0)
+        painter.setPen(inner_rim)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(QPointF(cx, cy), radius - 1.5, radius - 1.5)
+
         painter.restore()
 
+        # 5. 外层渐变圈：与球体斜向呼应，拖入悬停时高亮翠绿
+        if self._hover_drop:
+            painter.setPen(QPen(QColor("#34A853"), 2.0))
+        else:
+            ring_grad = QLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius)
+            ring_grad.setColorAt(0.00, QColor("#2B65C8"))
+            ring_grad.setColorAt(0.35, QColor("#227A3B"))
+            ring_grad.setColorAt(0.68, QColor("#C99204"))
+            ring_grad.setColorAt(1.00, QColor("#B52B1F"))
+            painter.setPen(QPen(ring_grad, 1.8))
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(QPointF(cx, cy), radius, radius)
+
         if is_shredding:
-            cols = [QColor("#FFF59D"), QColor("#80CBC4"), QColor("#FFFFFF")]
-            for i, dx in enumerate((-5.5, 0.0, 5.5)):
-                dy = math.sin(self._clock.elapsed() * 0.02 + i) * 2.2
-                painter.fillRect(QRectF(cx + dx - 1.7, cy - 6.0 + dy, 3.4, 12.0), cols[i])
+            cols = [QColor("#FFFFFF"), QColor("#E8F0FE"), QColor("#FEF7E0"), QColor("#FCE8E6")]
+            offsets = (-6.6, -2.2, 2.2, 6.6)
+            for i, dx in enumerate(offsets):
+                dy = math.sin(self._clock.elapsed() * 0.02 + i) * 2.0
+                painter.fillRect(QRectF(cx + dx - 1.3, cy - 5.0 + dy, 2.6, 10.0), cols[i])
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)

@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
     QFont,
+    QFontMetrics,
     QLinearGradient,
     QMouseEvent,
     QPainter,
@@ -41,7 +42,7 @@ class PaperItem:
     y: float
     target_y: float
     width: float = 212.0
-    height: float = 52.0
+    height: float = 42.0
     shredded: bool = False
     submitted: bool = False
     jitter_x: float = 0.0
@@ -395,6 +396,71 @@ class ShredderWidget(QWidget):
         painter.setPen(QPen(QColor("#140826"), 1.2))
         painter.drawEllipse(center, radius, radius)
 
+    def _draw_lcd_status(self, painter: QPainter, lcd_rect: QRectF) -> None:
+        font = QFont("Microsoft YaHei", 9, QFont.Weight.Medium)
+        painter.setFont(font)
+        content_rect = lcd_rect.adjusted(10.0, 0.0, -10.0, 0.0)
+
+        if self._papers:
+            prefix = "正在粉碎"
+            suffix = f"({len(self._papers)})..."
+            fm = QFontMetrics(font)
+            prefix_w = fm.horizontalAdvance(prefix)
+            suffix_w = fm.horizontalAdvance(suffix)
+            dot_radius = 4.2
+            gap_before_dot = 6.0
+            gap_after_dot = 6.0
+            dot_slot_w = gap_before_dot + dot_radius * 2.0 + gap_after_dot
+            total_w = prefix_w + dot_slot_w + suffix_w
+
+            start_x = content_rect.left() + max(0.0, (content_rect.width() - total_w) / 2.0)
+            text_visual_cy = content_rect.center().y() + (fm.descent() - fm.ascent()) * 0.15
+
+            text_col = QColor("#5CE6CE")
+            painter.setPen(text_col)
+            painter.drawText(
+                QRectF(start_x, content_rect.top(), prefix_w + 2.0, content_rect.height()),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                prefix,
+            )
+
+            dot_center = QPointF(start_x + prefix_w + gap_before_dot + dot_radius, text_visual_cy)
+            pulse = 0.5 + 0.5 * math.sin(self._clock.elapsed() * 0.014)
+            glow_r = dot_radius * (1.85 + 0.25 * pulse)
+            glow = QRadialGradient(dot_center.x(), dot_center.y(), glow_r)
+            glow_col = QColor("#34D9BE")
+            glow_col.setAlpha(int(78 + 30 * pulse))
+            glow.setColorAt(0.0, glow_col)
+            glow.setColorAt(1.0, QColor(52, 217, 190, 0))
+            painter.fillRect(
+                QRectF(dot_center.x() - glow_r, dot_center.y() - glow_r, glow_r * 2.0, glow_r * 2.0),
+                glow,
+            )
+
+            dot_grad = QRadialGradient(
+                dot_center.x() - dot_radius * 0.32,
+                dot_center.y() - dot_radius * 0.32,
+                dot_radius * 1.15,
+            )
+            dot_grad.setColorAt(0.0, QColor("#E8FFF9"))
+            dot_grad.setColorAt(0.45, QColor("#34D9BE"))
+            dot_grad.setColorAt(1.0, QColor("#127A69"))
+            painter.setBrush(dot_grad)
+            painter.setPen(QPen(QColor("#0A2424"), 1.0))
+            painter.drawEllipse(dot_center, dot_radius, dot_radius)
+
+            suffix_x = start_x + prefix_w + dot_slot_w
+            painter.setPen(text_col)
+            painter.drawText(
+                QRectF(suffix_x, content_rect.top(), suffix_w + 2.0, content_rect.height()),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                suffix,
+            )
+            return
+
+        painter.setPen(QColor("#E5DCF5"))
+        painter.drawText(content_rect, Qt.AlignmentFlag.AlignCenter, self._status_msg)
+
     @staticmethod
     def _draw_outer_shadow(painter: QPainter, body_rect: QRectF, radius: float) -> None:
         for step, alpha in ((12, 16), (7, 28), (3, 48)):
@@ -721,8 +787,8 @@ class ShredderWidget(QWidget):
             item = PaperItem(
                 path=local_path,
                 label=base_name,
-                y=slot_rect.top() - 48.0 - added * 16.0,
-                target_y=slot_rect.center().y() + 6.0,
+                y=slot_rect.top() - 26.0 - added * 16.0,
+                target_y=slot_rect.bottom() - 2.0,
             )
             self._papers.append(item)
             added += 1
@@ -768,10 +834,10 @@ class ShredderWidget(QWidget):
         for paper in list(self._papers):
             if not paper.shredded:
                 dist = max(0.0, paper.target_y - paper.y)
-                speed_px_per_sec = 255.0 if dist > 26.0 else 195.0
+                speed_px_per_sec = 215.0 if dist > 18.0 else 155.0
                 paper.y += speed_px_per_sec * dt
-                if dist < 28.0:
-                    paper.jitter_x = math.sin(self._clock.elapsed() * 0.068) * 1.4
+                if dist < 20.0:
+                    paper.jitter_x = math.sin(self._clock.elapsed() * 0.068) * 1.15
                 else:
                     paper.jitter_x = 0.0
                 needs_repaint = True
@@ -995,7 +1061,6 @@ class ShredderWidget(QWidget):
 
         w = float(self.width())
         shell = self._shell_rect()
-        panel = self._inner_panel_rect()
         shell_path = self._draw_modern_shell(painter, shell, Theme.SHELL_RADIUS)
 
         led_center, mode_rect, close_rect = self._header_geometry()
@@ -1056,9 +1121,7 @@ class ShredderWidget(QWidget):
         painter.setPen(QPen(Theme.LCD_BORDER, 1.25))
         painter.drawPath(lcd_path)
 
-        painter.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Medium))
-        painter.setPen(QColor("#5CE6CE") if self._papers else QColor("#E5DCF5"))
-        painter.drawText(lcd_rect.adjusted(10, 0, -10, 0), Qt.AlignmentFlag.AlignCenter, self._status_msg)
+        self._draw_lcd_status(painter, lcd_rect)
 
         # 进纸槽（位于下方，高度加高）
         slot_rect = self._slot_rect()
@@ -1098,32 +1161,52 @@ class ShredderWidget(QWidget):
         )
         painter.drawPath(slot_path)
 
-        # 进纸动画裁剪区（从状态屏下方延伸至进纸槽中心）
-        clip_top = lcd_rect.bottom() + 2.0
+        # 进纸动画严格限制在进纸框内部，绝不干扰上方区域
         painter.save()
         painter.setClipPath(shell_path)
-        painter.setClipRect(
-            QRectF(panel.left() + 6.0, clip_top, panel.width() - 12.0, slot_rect.center().y() - clip_top))
+        painter.setClipRect(slot_rect.adjusted(1.0, 1.0, -1.0, -1.0))
+        bite_line_y = slot_rect.bottom() - 2.0
         for paper in self._papers:
             px = (w - paper.width) / 2.0 + paper.jitter_x
-            p_rect = QRectF(px, paper.y, paper.width, paper.height)
-            paper_grad = QLinearGradient(0, p_rect.top(), 0, p_rect.bottom())
-            paper_grad.setColorAt(0.0, Theme.PAPER_TOP)
-            paper_grad.setColorAt(1.0, Theme.PAPER_BOTTOM)
+            visible_h = max(2.0, min(paper.height, bite_line_y - paper.y))
+            if visible_h <= 1.0:
+                continue
+            p_rect = QRectF(px, paper.y, paper.width, visible_h)
+            swallow_ratio = max(0.0, min(1.0, (paper.y + paper.height - bite_line_y) / max(1.0, paper.height)))
+            alpha = int(255 * (1.0 - 0.55 * (swallow_ratio ** 1.3)))
+
+            paper_grad = QLinearGradient(0, p_rect.top(), 0, p_rect.top() + max(8.0, visible_h))
+            top_c = QColor(Theme.PAPER_TOP)
+            bot_c = QColor(Theme.PAPER_BOTTOM)
+            border_c = QColor(Theme.PAPER_BORDER)
+            text_c = QColor(Theme.PAPER_TEXT)
+            top_c.setAlpha(alpha)
+            bot_c.setAlpha(alpha)
+            border_c.setAlpha(alpha)
+            text_c.setAlpha(alpha)
+            paper_grad.setColorAt(0.0, top_c)
+            paper_grad.setColorAt(1.0, bot_c)
 
             p_path = QPainterPath()
-            p_path.addRoundedRect(p_rect, 6, 6)
+            p_path.addRoundedRect(p_rect, 5, 5)
             painter.fillPath(p_path, paper_grad)
-            painter.setPen(QPen(Theme.PAPER_BORDER, 1.2))
+            painter.setPen(QPen(border_c, 1.15))
             painter.drawPath(p_path)
 
-            painter.setPen(QPen(QColor(255, 255, 255, 220), 0.9))
-            painter.drawLine(QPointF(p_rect.left() + 5, p_rect.top() + 1.2),
-                             QPointF(p_rect.right() - 5, p_rect.top() + 1.2))
+            painter.setPen(QPen(QColor(255, 255, 255, int(210 * alpha / 255.0)), 0.9))
+            painter.drawLine(
+                QPointF(p_rect.left() + 5, p_rect.top() + 1.2),
+                QPointF(p_rect.right() - 5, p_rect.top() + 1.2),
+            )
 
-            painter.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
-            painter.setPen(Theme.PAPER_TEXT)
-            painter.drawText(p_rect.adjusted(10, 4, -10, -4), Qt.AlignmentFlag.AlignCenter, paper.label)
+            if visible_h >= 12.0:
+                painter.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
+                painter.setPen(text_c)
+                painter.drawText(
+                    QRectF(p_rect.left() + 10, p_rect.top() + 2, p_rect.width() - 20, visible_h - 4),
+                    Qt.AlignmentFlag.AlignCenter,
+                    paper.label,
+                )
         painter.restore()
 
         # 碎屑托盘

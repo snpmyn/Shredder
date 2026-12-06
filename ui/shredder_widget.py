@@ -1269,51 +1269,58 @@ class ShredderWidget(QWidget):
         clip_path.addEllipse(QPointF(cx, cy), radius, radius)
         painter.setClipPath(clip_path)
 
-        # 1. 斜向主渐变：谷歌蓝 -> 翡翠绿 -> 琥珀黄 -> 邮箱红，平缓铺开不堆色
+        # 1. 高光球斜向主渐变：翠绿 -> 琥珀黄 -> 邮箱红，整体明亮干净
         main_grad = QLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius)
-        main_grad.setColorAt(0.00, QColor("#4285F4"))
-        main_grad.setColorAt(0.35, QColor("#34A853"))
-        main_grad.setColorAt(0.68, QColor("#FBBC05"))
-        main_grad.setColorAt(1.00, QColor("#EA4335"))
+        main_grad.setColorAt(0.00, QColor("#38B85C"))
+        main_grad.setColorAt(0.42, QColor("#FFC61A"))
+        main_grad.setColorAt(1.00, QColor("#F04B3B"))
         painter.fillRect(QRectF(cx - radius, cy - radius, radius * 2, radius * 2), main_grad)
 
-        # 2. 轻柔暗角压出球体“厚重感”，保留中间色彩饱满度
-        vignette = QRadialGradient(cx - radius * 0.18, cy - radius * 0.18, radius * 1.25)
-        vignette.setColorAt(0.00, QColor(255, 255, 255, 28))
-        vignette.setColorAt(0.65, QColor(15, 20, 38, 18))
-        vignette.setColorAt(1.00, QColor(12, 16, 32, 125))
-        painter.fillRect(QRectF(cx - radius, cy - radius, radius * 2, radius * 2), vignette)
+        # 2. 左上偏中心明亮高光球：增强玻璃/釉面光泽与球体立体感
+        spec_ball = QRadialGradient(cx - radius * 0.34, cy - radius * 0.36, radius * 0.92)
+        spec_ball.setColorAt(0.00, QColor(255, 255, 255, 195))
+        spec_ball.setColorAt(0.32, QColor(255, 253, 232, 105))
+        spec_ball.setColorAt(0.68, QColor(255, 255, 255, 22))
+        spec_ball.setColorAt(1.00, QColor(255, 255, 255, 0))
+        painter.fillRect(QRectF(cx - radius, cy - radius, radius * 2, radius * 2), spec_ball)
 
-        # 3. 顶部克制高光弧线，增加立体光泽
-        top_shine = QLinearGradient(0, cy - radius, 0, cy - radius * 0.25)
-        top_shine.setColorAt(0.0, QColor(255, 255, 255, 58))
-        top_shine.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.fillRect(QRectF(cx - radius, cy - radius, radius * 2, radius * 0.75), top_shine)
+        # 3. 顶部镜面高光弧层，提升高光通透度
+        gloss_grad = QLinearGradient(0, cy - radius, 0, cy + radius * 0.15)
+        gloss_grad.setColorAt(0.00, QColor(255, 255, 255, 128))
+        gloss_grad.setColorAt(0.55, QColor(255, 255, 255, 34))
+        gloss_grad.setColorAt(1.00, QColor(255, 255, 255, 0))
+        painter.fillRect(QRectF(cx - radius, cy - radius, radius * 2, radius * 1.15), gloss_grad)
 
-        # 4. 内侧细微光边，缓和外圈与球面的交界
-        inner_rim = QPen(QColor(255, 255, 255, 36), 1.0)
-        painter.setPen(inner_rim)
+        # 4. 右下柔和反光与轻暗角，托起亮面高光而不压暗主色
+        rim_shade = QRadialGradient(cx + radius * 0.25, cy + radius * 0.25, radius * 1.25)
+        rim_shade.setColorAt(0.00, QColor(0, 0, 0, 0))
+        rim_shade.setColorAt(0.72, QColor(20, 14, 36, 16))
+        rim_shade.setColorAt(1.00, QColor(16, 12, 28, 72))
+        painter.fillRect(QRectF(cx - radius, cy - radius, radius * 2, radius * 2), rim_shade)
+
+        # 5. 内侧高光边线，强化球体边缘光泽
+        inner_highlight = QPen(QColor(255, 255, 255, 115), 1.1)
+        painter.setPen(inner_highlight)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(QPointF(cx, cy), radius - 1.5, radius - 1.5)
+        painter.drawEllipse(QPointF(cx, cy), radius - 1.4, radius - 1.4)
 
         painter.restore()
 
-        # 5. 外层渐变圈：与球体斜向呼应，拖入悬停时高亮翠绿
+        # 6. 外层高亮渐变圈，拖入悬停时高亮翠绿
         if self._hover_drop:
-            painter.setPen(QPen(QColor("#34A853"), 2.0))
+            painter.setPen(QPen(QColor("#34A853"), 2.1))
         else:
             ring_grad = QLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius)
-            ring_grad.setColorAt(0.00, QColor("#2B65C8"))
-            ring_grad.setColorAt(0.35, QColor("#227A3B"))
-            ring_grad.setColorAt(0.68, QColor("#C99204"))
-            ring_grad.setColorAt(1.00, QColor("#B52B1F"))
+            ring_grad.setColorAt(0.00, QColor("#52D177"))
+            ring_grad.setColorAt(0.45, QColor("#FFD43B"))
+            ring_grad.setColorAt(1.00, QColor("#C93326"))
             painter.setPen(QPen(ring_grad, 1.8))
 
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawEllipse(QPointF(cx, cy), radius, radius)
 
         if is_shredding:
-            cols = [QColor("#FFFFFF"), QColor("#E8F0FE"), QColor("#FEF7E0"), QColor("#FCE8E6")]
+            cols = [QColor("#34A853"), QColor("#FBBC05"), QColor("#EA4335"), QColor("#FFFFFF")]
             offsets = (-6.6, -2.2, 2.2, 6.6)
             for i, dx in enumerate(offsets):
                 dy = math.sin(self._clock.elapsed() * 0.02 + i) * 2.0

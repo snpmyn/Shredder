@@ -19,20 +19,29 @@ from PySide6.QtGui import (
     QPen,
     QRadialGradient,
 )
-from PySide6.QtWidgets import QApplication, QMenu, QWidget
+from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QWidget
 
 from core.sound import ShredSoundPlayer
 from core.wiper import can_delete_target, is_small_target, secure_delete_target
-from ui.particles import ConfettiStrip, PaperItem, draw_strips, spawn_strips_for_mode, step_strips
+from ui.particles import (
+    ConfettiStrip,
+    DebrisPile,
+    PaperItem,
+    draw_strips,
+    spawn_strips_for_mode,
+    step_strips,
+)
 from ui.theme import Theme
 
 EFFECT_MODES: tuple[tuple[str, str, str], ...] = (
-    ("strips", "条纸", "条状碎纸（默认）"),
-    ("confetti", "颗粒", "粒状碎屑"),
-    ("vaporize", "气化", "光束气化"),
-    ("reel", "卷绞", "磁带卷绞"),
+    ("strips", "条纸", "条状碎纸模式"),
+    ("confetti", "颗粒", "粒状碎屑模式"),
+    ("vaporize", "气化", "光束气化模式"),
+    ("reel", "卷绞", "磁带卷绞模式"),
 )
+MODE_TO_FULL_NAME: dict[str, str] = {m: full_name for m, _, full_name in EFFECT_MODES}
 VALID_EFFECT_MODES: frozenset[str] = frozenset(m for m, _, _ in EFFECT_MODES)
+
 UPPER_BOX_RADIUS: float = 8.0
 TRAY_BOX_RADIUS: float = 10.0
 
@@ -40,22 +49,22 @@ TICK_INTERVAL_MS: int = 16
 DRAG_MOVE_THRESHOLD_PX: int = 4
 WINDOW_SNAP_THRESHOLD_PX: int = 24
 BALL_SNAP_THRESHOLD_PX: int = 22
-MAX_LABEL_LEN: int = 22
-RESET_STATUS_DELAY_MS: int = 1300
+MAX_LABEL_LEN: int = 24
+RESET_STATUS_DELAY_MS: int = 1500
 AUTO_DOCK_DELAY_MS: int = 600
 IDLE_SLOT_REPAINT_INTERVAL_MS: int = 120
-MIN_SHRED_DURATION_MS: int = 350
+MIN_SHRED_DURATION_MS: int = 380
 STRIP_SUSTAIN_INTERVAL_MS: int = 90
 STRIP_SUSTAIN_BATCH_COUNT: int = 8
 MAX_ACTIVE_STRIPS: int = 140
 
 
 def _panel_gap() -> float:
-    return 12.0
+    return 10.0
 
 
 def _led_radius() -> float:
-    return 5.0
+    return 4.5
 
 
 class ShredderWidget(QWidget):
@@ -71,7 +80,7 @@ class ShredderWidget(QWidget):
         self._is_closing: bool = False
         self._failed_count: int = 0
         self._last_failed_msg: str = ""
-        self._last_success_msg: str = "已彻底粉碎"
+        self._last_success_msg: str = "已安全放入碎纸篓"
         self.setFixedSize(*Theme.FULL_SIZE)
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
@@ -92,10 +101,11 @@ class ShredderWidget(QWidget):
         self._pressed_effect_mode: str | None = None
         self._papers: list[PaperItem] = []
         self._strips: list[ConfettiStrip] = []
-        self._status_msg: str = "拖入文件或文件夹彻底粉碎"
+        self._pile = DebrisPile(columns=44, max_pile_height=42.0)
+        self._status_msg: str = "拖入文件或文件夹，安全放入碎纸篓"
         self._led_color: QColor = Theme.LED_IDLE
 
-        # 粉碎模式长条框平滑过渡状态
+        # 粉碎模式滑块平滑过渡状态
         self._selector_thumb_x: float | None = None
         self._selector_thumb_w: float | None = None
         # noinspection PyTypeChecker
@@ -148,12 +158,19 @@ class ShredderWidget(QWidget):
         self._settings.setValue("effect_mode", mode)
         self._settings.sync()
 
-    def set_effect_mode(self, mode: str) -> None:
+    def set_effect_mode(self, mode: str, announce: bool = True) -> None:
         if mode not in VALID_EFFECT_MODES or mode == self._effect_mode:
             return
         self._effect_mode = mode
         self._save_effect_mode(mode)
         self._strips.clear()
+        self._pile.clear()
+        if announce and not self._papers:
+            mode_title = MODE_TO_FULL_NAME.get(mode, mode)
+            self._schedule_idle_reset(
+                status_text=f"已切换：{mode_title}",
+                led_color=Theme.LED_IDLE,
+            )
         self.update()
 
     def _delta_sec(self) -> float:
@@ -167,7 +184,7 @@ class ShredderWidget(QWidget):
     def _reset_idle(self) -> None:
         if not self._papers and not self._is_closing:
             self._led_color = Theme.LED_IDLE
-            self._status_msg = "拖入文件或文件夹彻底粉碎"
+            self._status_msg = "拖入文件或文件夹，安全放入碎纸篓"
             self.update()
 
     def _schedule_idle_reset(self, status_text: str | None = None, led_color: QColor | None = None) -> None:
@@ -216,7 +233,6 @@ class ShredderWidget(QWidget):
         return min(dists, key=lambda edge: dists[edge])
 
     def _detect_drag_dock_edge(self, desired_x: int, desired_y: int, global_pos: QPointF) -> str | None:
-        """检测拖动完整机身时是否触达或越过屏幕边缘，返回吸附方向"""
         avail = self._current_screen_avail_rect(global_pos.toPoint())
         w, h = self.width(), self.height()
         push_threshold = 18
@@ -369,39 +385,34 @@ class ShredderWidget(QWidget):
         else:
             self._expand_from_ball()
 
-    def _shell_rect(self) -> QRectF:
-        w, h = float(self.width()), float(self.height())
-        return QRectF(14.0, 10.0, w - 28.0, h - 20.0)
+    # 上下分体几何布局：上部主机头 + 顶部进纸槽 + 下部独立碎屑托盘
+    def _head_shell_rect(self) -> QRectF:
+        w = float(self.width())
+        return QRectF(12.0, 10.0, w - 24.0, 256.0)
 
-    def _inner_panel_rect(self) -> QRectF:
-        shell = self._shell_rect()
+    def _head_inner_rect(self) -> QRectF:
+        shell = self._head_shell_rect()
         fw = Theme.FRAME_WIDTH
         return shell.adjusted(fw, fw, -fw, -fw)
 
+    def _slot_rect(self) -> QRectF:
+        """顶部水平进纸口槽位"""
+        panel = self._head_inner_rect()
+        return QRectF(panel.left() + 14.0, panel.top() + 8.0, panel.width() - 28.0, 26.0)
+
     def _header_geometry(self) -> tuple[QPointF, QRectF, QRectF]:
-        panel = self._inner_panel_rect()
-        gap_v = _panel_gap()
+        panel = self._head_inner_rect()
         led_r = _led_radius()
-        btn_top = panel.top() + gap_v
-        edge_pad = 14.0
-        btn_size = 24.0
-        gap = 8.0
+        btn_top = self._slot_rect().bottom() + _panel_gap()
+        edge_pad = 12.0
+        btn_size = 22.0
+        gap = 6.0
 
         center_y = btn_top + btn_size / 2.0
         led_center = QPointF(panel.left() + edge_pad + led_r, center_y)
 
-        close_rect = QRectF(
-            panel.right() - edge_pad - btn_size,
-            btn_top,
-            btn_size,
-            btn_size,
-        )
-        mode_rect = QRectF(
-            close_rect.left() - gap - btn_size,
-            btn_top,
-            btn_size,
-            btn_size,
-        )
+        close_rect = QRectF(panel.right() - edge_pad - btn_size, btn_top, btn_size, btn_size)
+        mode_rect = QRectF(close_rect.left() - gap - btn_size, btn_top, btn_size, btn_size)
         return led_center, mode_rect, close_rect
 
     def _close_rect(self) -> QRectF:
@@ -412,33 +423,44 @@ class ShredderWidget(QWidget):
         _, mode_rect, _ = self._header_geometry()
         return mode_rect
 
-    def _selector_bar_rect(self) -> QRectF:
-        panel = self._inner_panel_rect()
-        _, _, close_rect = self._header_geometry()
-        bar_top = close_rect.bottom() + _panel_gap()
-        return QRectF(panel.left() + 14.0, bar_top, panel.width() - 28.0, 34.0)
-
     def _lcd_rect(self) -> QRectF:
-        panel = self._inner_panel_rect()
-        lcd_top = self._selector_bar_rect().bottom() + _panel_gap()
-        return QRectF(panel.left() + 12.0, lcd_top, panel.width() - 24.0, 30.0)
+        panel = self._head_inner_rect()
+        _, _, close_rect = self._header_geometry()
+        lcd_top = close_rect.bottom() + _panel_gap()
+        return QRectF(panel.left() + 12.0, lcd_top, panel.width() - 24.0, 44.0)
 
-    def _slot_rect(self) -> QRectF:
-        panel = self._inner_panel_rect()
-        slot_top = self._lcd_rect().bottom() + _panel_gap()
-        return QRectF(panel.left() + 14.0, slot_top, panel.width() - 28.0, 32.0)
+    def _control_row_rect(self) -> QRectF:
+        panel = self._head_inner_rect()
+        row_top = self._lcd_rect().bottom() + _panel_gap()
+        return QRectF(panel.left() + 12.0, row_top, panel.width() - 24.0, 32.0)
+
+    def _pick_btn_rect(self) -> QRectF:
+        row = self._control_row_rect()
+        pick_w = 64.0
+        return QRectF(row.right() - pick_w, row.top(), pick_w, row.height())
+
+    def _selector_bar_rect(self) -> QRectF:
+        row = self._control_row_rect()
+        pick = self._pick_btn_rect()
+        bar_w = max(120.0, pick.left() - row.left() - 8.0)
+        return QRectF(row.left(), row.top(), bar_w, row.height())
+
+    def _tray_shell_rect(self) -> QRectF:
+        """下部独立出纸托盘外框（略窄于主机头，带接缝间距）"""
+        head = self._head_shell_rect()
+        tray_w = head.width() - 24.0
+        tray_left = head.center().x() - tray_w / 2.0
+        tray_top = head.bottom() + 8.0
+        tray_bottom = float(self.height()) - 10.0
+        return QRectF(tray_left, tray_top, tray_w, max(130.0, tray_bottom - tray_top))
 
     def _tray_rect(self) -> QRectF:
-        panel = self._inner_panel_rect()
-        gap_v = _panel_gap()
-        top_y = self._slot_rect().bottom() + gap_v
-        height = max(120.0, panel.bottom() - gap_v - top_y)
-        return QRectF(panel.left() + 12.0, top_y, panel.width() - 24.0, height)
+        return self._tray_shell_rect().adjusted(6.0, 6.0, -6.0, -6.0)
 
     def _mode_selector_rects(self) -> list[tuple[str, QRectF]]:
         bar = self._selector_bar_rect()
-        pad = 5.5
-        gap = 7.5
+        pad = 4.0
+        gap = 5.0
         count = len(EFFECT_MODES)
         item_w = (bar.width() - pad * 2.0 - gap * (count - 1)) / count
         item_h = bar.height() - pad * 2.0
@@ -454,6 +476,8 @@ class ShredderWidget(QWidget):
             return "close"
         if self._mode_btn_rect().contains(pos):
             return "mode"
+        if self._pick_btn_rect().contains(pos):
+            return "pick"
         return None
 
     def _hit_test_effect_mode(self, pos: QPointF) -> str | None:
@@ -468,6 +492,13 @@ class ShredderWidget(QWidget):
         else:
             self.unsetCursor()
 
+    def _pick_files_dialog(self) -> None:
+        if self._is_closing:
+            return
+        files, _ = QFileDialog.getOpenFileNames(self, "选择要粉碎的文件")
+        if files:
+            self._enqueue_paths(files)
+
     @staticmethod
     def _draw_top_button_base(
             painter: QPainter,
@@ -476,7 +507,6 @@ class ShredderWidget(QWidget):
             hovered: bool = False,
             pressed: bool = False,
     ) -> None:
-        compact = rect.width() < 18
         r = QRectF(rect)
         if pressed:
             r.translate(0.0, 1.2)
@@ -485,7 +515,7 @@ class ShredderWidget(QWidget):
         if is_close:
             top_c = Theme.BTN_CLOSE_HOVER_TOP if hovered else Theme.BTN_CLOSE_TOP
             bot_c = Theme.BTN_CLOSE_HOVER_BOT if hovered else Theme.BTN_CLOSE_BOT
-            border_col = QColor("#FFF0F7") if hovered else Theme.BTN_CLOSE_BORDER
+            border_col = QColor("#FFB4BE") if hovered else Theme.BTN_CLOSE_BORDER
         else:
             top_c = Theme.BTN_MODE_HOVER_TOP if hovered else Theme.BTN_MODE_TOP
             bot_c = Theme.BTN_MODE_HOVER_BOT if hovered else Theme.BTN_MODE_BOT
@@ -497,11 +527,10 @@ class ShredderWidget(QWidget):
         grad.setColorAt(0.0, top_c)
         grad.setColorAt(1.0, bot_c)
 
-        radius = 7.0 if not compact else 4.0
         path = QPainterPath()
-        path.addRoundedRect(r, radius, radius)
+        path.addRoundedRect(r, 6.0, 6.0)
         painter.fillPath(path, grad)
-        painter.setPen(QPen(border_col, 1.35 if hovered else 1.15))
+        painter.setPen(QPen(border_col, 1.25 if hovered else 1.05))
         painter.drawPath(path)
 
     @staticmethod
@@ -519,29 +548,25 @@ class ShredderWidget(QWidget):
         r = QRectF(rect)
         if pressed:
             r.translate(0.0, 1.2)
-        compact = r.width() < 18
-        pad = 3.4 if compact else 5.5
-        inner = r.adjusted(pad, pad, -pad, -pad)
-        lw = 1.25 if compact else 1.5
+        inner = r.adjusted(5.0, 5.0, -5.0, -5.0)
+        lw = 1.4
 
-        # 右侧竖向吸附线（两端圆角）
-        edge_x = inner.right() - (0.6 if compact else 1.0)
+        edge_x = inner.right() - 1.0
         painter.setPen(cls._make_round_pen(lw))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawLine(QPointF(edge_x, inner.top()), QPointF(edge_x, inner.bottom()))
 
-        # 左侧吸附圆点 + 两端圆角的短横线
         mid_y = inner.center().y()
-        dot_r = 1.5 if compact else 2.1
-        dot_cx = inner.left() + dot_r + (0.4 if compact else 0.8)
+        dot_r = 1.9
+        dot_cx = inner.left() + dot_r + 0.6
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#FFFFFF"))
         painter.drawEllipse(QPointF(dot_cx, mid_y), dot_r, dot_r)
 
         painter.setPen(cls._make_round_pen(lw))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        h_start_x = dot_cx + dot_r + (1.6 if compact else 2.2)
-        h_end_x = edge_x - (1.8 if compact else 2.4)
+        h_start_x = dot_cx + dot_r + 1.8
+        h_end_x = edge_x - 2.0
         if h_end_x > h_start_x:
             painter.drawLine(QPointF(h_start_x, mid_y), QPointF(h_end_x, mid_y))
 
@@ -550,14 +575,37 @@ class ShredderWidget(QWidget):
         r = QRectF(rect)
         if pressed:
             r.translate(0.0, 1.2)
-        compact = r.width() < 18
-        pad = 4.0 if compact else 6.5
-        inner = r.adjusted(pad, pad, -pad, -pad)
-        painter.setPen(cls._make_round_pen(1.3 if compact else 1.55))
+        inner = r.adjusted(6.0, 6.0, -6.0, -6.0)
+        painter.setPen(cls._make_round_pen(1.45))
         painter.drawLine(inner.topLeft(), inner.bottomRight())
         painter.drawLine(inner.topRight(), inner.bottomLeft())
 
-    def _draw_top_led(self, painter: QPainter, center: QPointF, radius: float = 5.0) -> None:
+    def _draw_pick_button(self, painter: QPainter, rect: QRectF) -> None:
+        hovered = self._hover_btn == "pick"
+        pressed = self._pressed_btn == "pick"
+        r = QRectF(rect)
+        if pressed:
+            r.translate(0.0, 1.0)
+
+        grad = QLinearGradient(0, r.top(), 0, r.bottom())
+        top_c = Theme.BTN_PICK_HOVER_TOP if hovered else Theme.BTN_PICK_TOP
+        bot_c = Theme.BTN_PICK_HOVER_BOT if hovered else Theme.BTN_PICK_BOT
+        if pressed:
+            top_c, bot_c = bot_c, top_c
+        grad.setColorAt(0.0, top_c)
+        grad.setColorAt(1.0, bot_c)
+
+        path = QPainterPath()
+        path.addRoundedRect(r, 6.0, 6.0)
+        painter.fillPath(path, grad)
+        painter.setPen(QPen(QColor("#F59E0B") if hovered else Theme.BTN_PICK_BORDER, 1.15))
+        painter.drawPath(path)
+
+        painter.setFont(QFont("Microsoft YaHei", 8, QFont.Weight.Bold))
+        painter.setPen(QColor("#FDE68A") if hovered else QColor("#D4D8E2"))
+        painter.drawText(r, Qt.AlignmentFlag.AlignCenter, "选文件")
+
+    def _draw_top_led(self, painter: QPainter, center: QPointF, radius: float = 4.5) -> None:
         pulse = 0.5 + 0.5 * math.sin(self._clock.elapsed() * (0.014 if self._papers else 0.004))
         glow_r = radius * (1.85 + 0.2 * pulse)
         glow = QRadialGradient(center.x(), center.y(), glow_r)
@@ -580,39 +628,29 @@ class ShredderWidget(QWidget):
         led_grad.setColorAt(1.0, self._led_color.darker(125))
 
         painter.setBrush(led_grad)
-        painter.setPen(QPen(QColor("#140826"), 1.2))
+        painter.setPen(QPen(QColor("#0E1015"), 1.1))
         painter.drawEllipse(center, radius, radius)
 
     def _draw_lcd_status(self, painter: QPainter, lcd_rect: QRectF) -> None:
-        font = QFont("Microsoft YaHei", 9, QFont.Weight.Medium)
-        painter.setFont(font)
-        content_rect = lcd_rect.adjusted(10.0, 0.0, -10.0, 0.0)
+        content_rect = lcd_rect.adjusted(10.0, 2.0, -10.0, -2.0)
 
         if self._papers:
-            prefix = "正在粉碎"
+            prefix = "正在放入文件…"
             suffix = f"{len(self._papers)}"
+            font = QFont("Microsoft YaHei", 9, QFont.Weight.Bold)
+            painter.setFont(font)
             fm = QFontMetrics(font)
             prefix_w = fm.horizontalAdvance(prefix)
             suffix_w = fm.horizontalAdvance(suffix)
-            dot_radius = 4.2
+            dot_radius = 3.8
             gap_before_dot = 6.0
             gap_after_dot = 6.0
             dot_slot_w = gap_before_dot + dot_radius * 2.0 + gap_after_dot
             total_w = prefix_w + dot_slot_w + suffix_w
 
             start_x = content_rect.left() + max(0.0, (content_rect.width() - total_w) / 2.0)
-
             text_box = QRectF(start_x, content_rect.top(), prefix_w + 2.0, content_rect.height())
-            bounding = fm.boundingRect(
-                text_box.toRect(),
-                int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
-                prefix,
-            )
-            tight = fm.tightBoundingRect(prefix)
-            baseline_y = bounding.y() + fm.ascent()
-            glyph_center_y = baseline_y + (tight.top() + tight.bottom()) / 2.0
-
-            text_col = QColor("#5CE6CE")
+            text_col = QColor("#FBBF24")
             painter.setPen(text_col)
             painter.drawText(
                 text_box,
@@ -620,30 +658,19 @@ class ShredderWidget(QWidget):
                 prefix,
             )
 
-            dot_center = QPointF(start_x + prefix_w + gap_before_dot + dot_radius, glyph_center_y)
-            pulse = 0.5 + 0.5 * math.sin(self._clock.elapsed() * 0.014)
-            glow_r = dot_radius * (1.85 + 0.25 * pulse)
-            glow = QRadialGradient(dot_center.x(), dot_center.y(), glow_r)
-            glow_col = QColor("#34D9BE")
-            glow_col.setAlpha(int(78 + 30 * pulse))
-            glow.setColorAt(0.0, glow_col)
-            glow.setColorAt(1.0, QColor(52, 217, 190, 0))
-            painter.fillRect(
-                QRectF(dot_center.x() - glow_r, dot_center.y() - glow_r, glow_r * 2.0, glow_r * 2.0),
-                glow,
-            )
-
+            dot_center = QPointF(start_x + prefix_w + gap_before_dot + dot_radius, content_rect.center().y())
+            pulse = 0.5 + 0.5 * math.sin(self._clock.elapsed() * 0.015)
             dot_grad = QRadialGradient(
-                dot_center.x() - dot_radius * 0.32,
-                dot_center.y() - dot_radius * 0.32,
+                dot_center.x() - dot_radius * 0.3,
+                dot_center.y() - dot_radius * 0.3,
                 dot_radius * 1.15,
             )
-            dot_grad.setColorAt(0.0, QColor("#E8FFF9"))
-            dot_grad.setColorAt(0.45, QColor("#34D9BE"))
-            dot_grad.setColorAt(1.0, QColor("#127A69"))
+            dot_grad.setColorAt(0.0, QColor("#FFFBEB"))
+            dot_grad.setColorAt(0.5, QColor("#F59E0B"))
+            dot_grad.setColorAt(1.0, QColor("#B45309"))
             painter.setBrush(dot_grad)
-            painter.setPen(QPen(QColor("#0A2424"), 1.0))
-            painter.drawEllipse(dot_center, dot_radius, dot_radius)
+            painter.setPen(QPen(QColor("#1A1205"), 1.0))
+            painter.drawEllipse(dot_center, dot_radius * (0.9 + 0.12 * pulse), dot_radius * (0.9 + 0.12 * pulse))
 
             suffix_x = start_x + prefix_w + dot_slot_w
             painter.setPen(text_col)
@@ -654,10 +681,12 @@ class ShredderWidget(QWidget):
             )
             return
 
-        painter.setPen(QColor("#E5DCF5"))
+        font = QFont("Microsoft YaHei", 9, QFont.Weight.Medium)
+        painter.setFont(font)
+        painter.setPen(QColor("#FDE68A") if self._hover_drop else QColor("#E2E6F0"))
         painter.drawText(content_rect, Qt.AlignmentFlag.AlignCenter, self._status_msg)
 
-    def _draw_modern_shell(self, painter: QPainter, shell: QRectF, radius: float) -> QPainterPath:
+    def _draw_head_shell(self, painter: QPainter, shell: QRectF) -> QPainterPath:
         frame_grad = QLinearGradient(shell.left(), shell.top(), shell.right(), shell.bottom())
         frame_grad.setColorAt(0.0, Theme.FRAME_TOP)
         frame_grad.setColorAt(0.35, Theme.FRAME_UPPER_MID)
@@ -665,18 +694,18 @@ class ShredderWidget(QWidget):
         frame_grad.setColorAt(1.0, Theme.FRAME_BOTTOM)
 
         shell_path = QPainterPath()
-        shell_path.addRoundedRect(shell, radius, radius)
+        shell_path.addRoundedRect(shell, Theme.SHELL_RADIUS, Theme.SHELL_RADIUS)
         painter.fillPath(shell_path, frame_grad)
 
         painter.save()
         painter.setClipPath(shell_path)
 
-        top_sheen = QLinearGradient(0, shell.top(), 0, shell.top() + 22.0)
+        top_sheen = QLinearGradient(0, shell.top(), 0, shell.top() + 18.0)
         top_sheen.setColorAt(0.0, Theme.FRAME_HIGHLIGHT)
         top_sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.fillRect(QRectF(shell.left(), shell.top(), shell.width(), 22.0), top_sheen)
+        painter.fillRect(QRectF(shell.left(), shell.top(), shell.width(), 18.0), top_sheen)
 
-        panel_rect = self._inner_panel_rect()
+        panel_rect = self._head_inner_rect()
         panel_grad = QLinearGradient(0, panel_rect.top(), 0, panel_rect.bottom())
         panel_grad.setColorAt(0.0, Theme.PANEL_TOP)
         panel_grad.setColorAt(0.5, Theme.PANEL_MID)
@@ -698,15 +727,53 @@ class ShredderWidget(QWidget):
         painter.drawPath(panel_path)
         painter.restore()
 
-        painter.setPen(QPen(QColor("#0B0618"), 1.35))
+        painter.setPen(QPen(QColor("#0B0C0F"), 1.25))
         painter.drawPath(panel_path)
         painter.restore()
 
         highlight_border = self._hover_drop or (self._pending_dock_edge is not None)
         border_col = Theme.FRAME_HOVER_BORDER if highlight_border else Theme.FRAME_BORDER
-        painter.setPen(QPen(border_col, 1.8 if highlight_border else 1.5))
+        painter.setPen(QPen(border_col, 1.7 if highlight_border else 1.35))
         painter.drawPath(shell_path)
         return shell_path
+
+    def _draw_lower_tray(self, painter: QPainter) -> QRectF:
+        tray_shell = self._tray_shell_rect()
+        shell_path = QPainterPath()
+        shell_path.addRoundedRect(tray_shell, Theme.TRAY_RADIUS, Theme.TRAY_RADIUS)
+
+        shell_grad = QLinearGradient(tray_shell.left(), tray_shell.top(), tray_shell.right(), tray_shell.bottom())
+        shell_grad.setColorAt(0.0, Theme.FRAME_UPPER_MID)
+        shell_grad.setColorAt(1.0, Theme.FRAME_BOTTOM)
+        painter.fillPath(shell_path, shell_grad)
+
+        highlight_border = self._hover_drop or bool(self._papers)
+        painter.setPen(QPen(Theme.FRAME_HOVER_BORDER if highlight_border else Theme.FRAME_BORDER, 1.3))
+        painter.drawPath(shell_path)
+
+        tray_rect = self._tray_rect()
+        tray_grad = QLinearGradient(0, tray_rect.top(), 0, tray_rect.bottom())
+        tray_grad.setColorAt(0.0, Theme.TRAY_TOP)
+        tray_grad.setColorAt(0.78, Theme.TRAY_BOTTOM)
+        tray_grad.setColorAt(1.0, QColor("#1D2028"))
+        tray_path = QPainterPath()
+        tray_path.addRoundedRect(tray_rect, TRAY_BOX_RADIUS, TRAY_BOX_RADIUS)
+        painter.fillPath(tray_path, tray_grad)
+
+        painter.save()
+        painter.setClipPath(tray_path)
+        top_shadow = QLinearGradient(0, tray_rect.top(), 0, tray_rect.top() + 16)
+        top_shadow.setColorAt(0.0, QColor(0, 0, 0, 140))
+        top_shadow.setColorAt(1.0, QColor(0, 0, 0, 0))
+        painter.fillRect(QRectF(tray_rect.left(), tray_rect.top(), tray_rect.width(), 16), top_shadow)
+        painter.restore()
+
+        painter.setPen(QPen(Theme.TRAY_BORDER, 1.2))
+        painter.drawPath(tray_path)
+
+        self._pile.draw(painter, tray_rect)
+        draw_strips(painter, self._strips, tray_rect)
+        return tray_rect
 
     def _update_selector_animations(self, dt: float) -> bool:
         if self._ball_mode:
@@ -754,7 +821,7 @@ class ShredderWidget(QWidget):
         bar_path = QPainterPath()
         bar_path.addRoundedRect(bar, UPPER_BOX_RADIUS, UPPER_BOX_RADIUS)
         painter.fillPath(bar_path, bar_grad)
-        painter.setPen(QPen(Theme.SELECTOR_BAR_BORDER, 1.3))
+        painter.setPen(QPen(Theme.SELECTOR_BAR_BORDER, 1.2))
         painter.drawPath(bar_path)
 
         selector_items = self._mode_selector_rects()
@@ -776,14 +843,8 @@ class ShredderWidget(QWidget):
         thumb_path = QPainterPath()
         thumb_path.addRoundedRect(thumb_rect, 5.5, 5.5)
         painter.fillPath(thumb_path, thumb_grad)
-        painter.setPen(QPen(Theme.SELECTOR_ACTIVE_BORDER, 1.35))
+        painter.setPen(QPen(Theme.SELECTOR_ACTIVE_BORDER, 1.25))
         painter.drawPath(thumb_path)
-
-        painter.setPen(QPen(QColor(255, 255, 255, 110), 1.0))
-        painter.drawLine(
-            QPointF(thumb_rect.left() + 6.0, thumb_rect.top() + 1.5),
-            QPointF(thumb_rect.right() - 6.0, thumb_rect.top() + 1.5),
-        )
 
         label_map = {mode_id: short_label for mode_id, short_label, _ in EFFECT_MODES}
         for mode_id, rect in selector_items:
@@ -797,30 +858,30 @@ class ShredderWidget(QWidget):
                 r.translate(0.0, 1.0)
 
             if not active and hover_factor > 0.01:
-                shadow_rect = r.adjusted(1.5, 0.5, -1.5, -0.5)
+                shadow_rect = r.adjusted(1.0, 0.5, -1.0, -0.5)
                 seg_path = QPainterPath()
                 seg_path.addRoundedRect(shadow_rect, 5.0, 5.0)
-                hover_fill = QColor("#090414")
+                hover_fill = QColor("#090A0E")
                 hover_fill.setAlpha(int(95 * hover_factor))
                 painter.fillPath(seg_path, hover_fill)
-                hover_border = QColor("#F7D060")
-                hover_border.setAlpha(int(85 * hover_factor))
-                painter.setPen(QPen(hover_border, 1.0))
-                painter.drawPath(seg_path)
 
             if active:
-                text_col = QColor("#18092B")
+                text_col = QColor("#181004")
             elif hovered:
-                text_col = QColor("#F7D060")
+                text_col = QColor("#FDE68A")
             else:
-                text_col = QColor("#B8AED4")
+                text_col = QColor("#AEB4C4")
 
-            painter.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
+            painter.setFont(QFont("Microsoft YaHei", 8, QFont.Weight.Bold))
             painter.setPen(text_col)
             painter.drawText(r, Qt.AlignmentFlag.AlignCenter, label_map[mode_id])
 
     def contextMenuEvent(self, event) -> None:
         menu = QMenu(self)
+        pick_act = QAction("选择文件粉碎…", self)
+        pick_act.triggered.connect(self._pick_files_dialog)
+        menu.addAction(pick_act)
+
         toggle_act = QAction(
             "切换到完整机身" if self._ball_mode else "吸附为边缘小球",
             self,
@@ -839,11 +900,20 @@ class ShredderWidget(QWidget):
             group.addAction(act)
             effect_menu.addAction(act)
 
+        clear_pile_act = QAction("清空底部碎屑堆积", self)
+        clear_pile_act.triggered.connect(self._clear_debris)
+        menu.addAction(clear_pile_act)
+
         quit_act = QAction("退出", self)
         quit_act.triggered.connect(self.close)
         menu.addAction(quit_act)
 
         menu.exec(event.globalPos())
+
+    def _clear_debris(self) -> None:
+        self._strips.clear()
+        self._pile.clear()
+        self.update()
 
     def _cleanup_resources(self) -> None:
         if self._is_closing:
@@ -929,11 +999,7 @@ class ShredderWidget(QWidget):
                 )
                 self.move(sx, sy)
                 if self._moved_during_drag and not self._papers:
-                    new_pending = self._detect_drag_dock_edge(
-                        sx,
-                        sy,
-                        global_pos,
-                    )
+                    new_pending = self._detect_drag_dock_edge(sx, sy, global_pos)
                     if new_pending != self._pending_dock_edge:
                         self._pending_dock_edge = new_pending
                         self.update()
@@ -958,11 +1024,15 @@ class ShredderWidget(QWidget):
                     if released_btn == "mode":
                         self.toggle_mode()
                         return
+                    if released_btn == "pick":
+                        self.update()
+                        self._pick_files_dialog()
+                        return
                 self.update()
 
             if released_mode is not None:
                 if self._hit_test_effect_mode(pos) == released_mode and not self._moved_during_drag:
-                    self.set_effect_mode(released_mode)
+                    self.set_effect_mode(released_mode, announce=True)
                 self.update()
 
             if self._moved_during_drag:
@@ -1007,7 +1077,7 @@ class ShredderWidget(QWidget):
             event.acceptProposedAction()
             self._hover_drop = True
             self._led_color = Theme.LED_HOVER
-            self._status_msg = "松开鼠标开始粉碎"
+            self._status_msg = "松手，安全放入碎纸篓"
             self.update()
         else:
             event.ignore()
@@ -1061,7 +1131,7 @@ class ShredderWidget(QWidget):
             self._papers.remove(paper)
 
         if paper.delete_ok:
-            self._last_success_msg = paper.delete_msg or "已彻底粉碎"
+            self._last_success_msg = "已安全放入碎纸篓"
         else:
             self._failed_count += 1
             self._last_failed_msg = paper.delete_msg or "删除失败"
@@ -1086,17 +1156,11 @@ class ShredderWidget(QWidget):
                 self._auto_dock_after_shred = False
                 self._dock_timer.start(AUTO_DOCK_DELAY_MS)
         else:
-            self._status_msg = f"正在粉碎 {len(self._papers)}"
+            self._status_msg = f"正在放入文件… {len(self._papers)}"
 
         self.update()
 
-    def dropEvent(self, event: QDropEvent) -> None:
-        self._hover_drop = False
-        if not event.mimeData().hasUrls():
-            event.ignore()
-            return
-
-        urls = list(event.mimeData().urls())
+    def _enqueue_paths(self, raw_paths: list[str]) -> bool:
         self._dock_timer.stop()
         self._reset_timer.stop()
 
@@ -1106,8 +1170,7 @@ class ShredderWidget(QWidget):
             os.path.normcase(os.path.abspath(p.path)) for p in self._papers
         }
 
-        for url in urls:
-            local_path = url.toLocalFile()
+        for local_path in raw_paths:
             if not local_path:
                 unsupported_reasons.append("路径无效")
                 continue
@@ -1123,14 +1186,13 @@ class ShredderWidget(QWidget):
                 unsupported_reasons.append(reason or "不支持删除")
 
         if not supported_paths:
-            event.ignore()
             if not self._papers:
                 reason_text = unsupported_reasons[0] if unsupported_reasons else "不支持删除"
                 self._led_color = Theme.LED_IDLE
                 self._status_msg = f"无法删除: {reason_text}"
                 self._reset_timer.start(RESET_STATUS_DELAY_MS)
             self.update()
-            return
+            return False
 
         if self._ball_mode:
             self._auto_dock_after_shred = True
@@ -1144,11 +1206,12 @@ class ShredderWidget(QWidget):
             if len(base_name) > MAX_LABEL_LEN:
                 base_name = base_name[: MAX_LABEL_LEN - 3] + "..."
             small_flag = is_small_target(local_path)
+            # 从顶部进纸口向下吞入
             item = PaperItem(
                 path=local_path,
                 label=base_name,
-                y=slot_rect.top() - 12.0 - added * 16.0,
-                target_y=slot_rect.bottom() + 20.0,
+                y=slot_rect.top() - 26.0 - added * 18.0,
+                target_y=slot_rect.bottom() + 18.0,
                 is_small=small_flag,
                 start_ms=now_ms,
                 finish_ready_ms=now_ms + (MIN_SHRED_DURATION_MS if small_flag else 0),
@@ -1156,13 +1219,26 @@ class ShredderWidget(QWidget):
             self._papers.append(item)
             added += 1
 
-        event.setDropAction(Qt.DropAction.CopyAction)
-        event.acceptProposedAction()
         self._led_color = Theme.LED_SHREDDING
-        self._status_msg = f"正在粉碎 {len(self._papers)}"
+        self._status_msg = f"正在放入文件… {len(self._papers)}"
         self._sync_sound_state()
         self._spawn_initial_strips_if_needed()
         self.update()
+        return True
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        self._hover_drop = False
+        if not event.mimeData().hasUrls():
+            event.ignore()
+            return
+
+        local_paths = [u.toLocalFile() for u in event.mimeData().urls() if u.toLocalFile()]
+        accepted = self._enqueue_paths(local_paths if local_paths else [""])
+        if accepted:
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.acceptProposedAction()
+        else:
+            event.ignore()
 
     def _on_wipe_done(self, paper: PaperItem, ok: bool, msg: str) -> None:
         if self._is_closing or not self.isVisible():
@@ -1225,7 +1301,7 @@ class ShredderWidget(QWidget):
 
         self._sync_sound_state()
 
-        if step_strips(self._strips, self._tray_rect(), dt):
+        if step_strips(self._strips, self._tray_rect(), dt, pile=self._pile):
             needs_repaint = True
 
         if not needs_repaint and not self._ball_mode:
@@ -1247,14 +1323,12 @@ class ShredderWidget(QWidget):
         clip_path.addEllipse(QPointF(cx, cy), radius, radius)
         painter.setClipPath(clip_path)
 
-        # 1. 高光球斜向主渐变：翠绿 -> 琥珀黄 -> 邮箱红，整体明亮干净
         main_grad = QLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius)
         main_grad.setColorAt(0.00, QColor("#38B85C"))
         main_grad.setColorAt(0.42, QColor("#FFC61A"))
         main_grad.setColorAt(1.00, QColor("#F04B3B"))
         painter.fillRect(QRectF(cx - radius, cy - radius, radius * 2, radius * 2), main_grad)
 
-        # 2. 左上偏中心明亮高光球：增强玻璃/釉面光泽与球体立体感
         spec_ball = QRadialGradient(cx - radius * 0.34, cy - radius * 0.36, radius * 0.92)
         spec_ball.setColorAt(0.00, QColor(255, 255, 255, 195))
         spec_ball.setColorAt(0.32, QColor(255, 253, 232, 105))
@@ -1262,29 +1336,24 @@ class ShredderWidget(QWidget):
         spec_ball.setColorAt(1.00, QColor(255, 255, 255, 0))
         painter.fillRect(QRectF(cx - radius, cy - radius, radius * 2, radius * 2), spec_ball)
 
-        # 3. 顶部镜面高光弧层，提升高光通透度
         gloss_grad = QLinearGradient(0, cy - radius, 0, cy + radius * 0.15)
         gloss_grad.setColorAt(0.00, QColor(255, 255, 255, 128))
         gloss_grad.setColorAt(0.55, QColor(255, 255, 255, 34))
         gloss_grad.setColorAt(1.00, QColor(255, 255, 255, 0))
         painter.fillRect(QRectF(cx - radius, cy - radius, radius * 2, radius * 1.15), gloss_grad)
 
-        # 4. 右下柔和反光与轻暗角，托起亮面高光而不压暗主色
         rim_shade = QRadialGradient(cx + radius * 0.25, cy + radius * 0.25, radius * 1.25)
         rim_shade.setColorAt(0.00, QColor(0, 0, 0, 0))
         rim_shade.setColorAt(0.72, QColor(20, 14, 36, 16))
         rim_shade.setColorAt(1.00, QColor(16, 12, 28, 72))
         painter.fillRect(QRectF(cx - radius, cy - radius, radius * 2, radius * 2), rim_shade)
 
-        # 5. 内侧高光边线，强化球体边缘光泽
         inner_highlight = QPen(QColor(255, 255, 255, 115), 1.1)
         painter.setPen(inner_highlight)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawEllipse(QPointF(cx, cy), radius - 1.4, radius - 1.4)
-
         painter.restore()
 
-        # 6. 外层高亮渐变圈，拖入悬停时高亮翠绿
         if self._hover_drop:
             painter.setPen(QPen(QColor("#34A853"), 2.1))
         else:
@@ -1313,23 +1382,78 @@ class ShredderWidget(QWidget):
             return
 
         w = float(self.width())
-        shell = self._shell_rect()
-        shell_path = self._draw_modern_shell(painter, shell, Theme.SHELL_RADIUS)
+        head_shell = self._head_shell_rect()
+        self._draw_head_shell(painter, head_shell)
 
+        # 1. 顶部水平进纸口
+        slot_rect = self._slot_rect()
+        slot_grad = QLinearGradient(0, slot_rect.top(), 0, slot_rect.bottom())
+        if self._hover_drop:
+            slot_grad.setColorAt(0.0, Theme.SLOT_HOVER_TOP)
+            slot_grad.setColorAt(1.0, Theme.SLOT_HOVER_BOTTOM)
+        else:
+            slot_grad.setColorAt(0.0, Theme.SLOT_DARK_TOP)
+            slot_grad.setColorAt(1.0, Theme.SLOT_DARK_MID)
+
+        slot_path = QPainterPath()
+        slot_path.addRoundedRect(slot_rect, UPPER_BOX_RADIUS, UPPER_BOX_RADIUS)
+        painter.fillPath(slot_path, slot_grad)
+
+        painter.save()
+        painter.setClipPath(slot_path)
+        now_ms = float(self._clock.elapsed())
+        active_teeth = bool(self._papers or self._hover_drop)
+        roller_rect = QRectF(slot_rect.left() + 8.0, slot_rect.center().y() - 3.0, slot_rect.width() - 16.0, 6.0)
+        roller_grad = QLinearGradient(0, roller_rect.top(), 0, roller_rect.bottom())
+        roller_grad.setColorAt(0.0, Theme.ROLLER_LIGHT)
+        roller_grad.setColorAt(0.5, Theme.ROLLER_DARK)
+        roller_grad.setColorAt(1.0, QColor("#0C0D10"))
+        roller_path = QPainterPath()
+        roller_path.addRoundedRect(roller_rect, 3.0, 3.0)
+        painter.fillPath(roller_path, roller_grad)
+
+        roll_speed = 0.045 if self._papers else (0.025 if self._hover_drop else 0.0045)
+        tick_spacing = 12.0
+        tick_offset = (now_ms * roll_speed) % tick_spacing
+        painter.setPen(QPen(QColor(255, 255, 255, 105 if active_teeth else 45), 1.0))
+        rx = roller_rect.left() + 6.0 + tick_offset
+        while rx < roller_rect.right() - 6.0:
+            painter.drawLine(QPointF(rx, roller_rect.top() + 1.0), QPointF(rx, roller_rect.bottom() - 1.0))
+            rx += tick_spacing
+
+        tooth_col = QColor(Theme.BLADE_TOOTH)
+        tooth_col.setAlpha(235 if active_teeth else 95)
+        painter.setPen(QPen(tooth_col, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        tx = slot_rect.left() + 14.0
+        idx_tooth = 0
+        while tx < slot_rect.right() - 14.0:
+            bite_dy = math.sin(now_ms * 0.018 + idx_tooth * 0.7) * 0.8 if active_teeth else 0.0
+            painter.drawLine(
+                QPointF(tx, slot_rect.bottom() - 5.5 + bite_dy),
+                QPointF(tx + 2.2, slot_rect.bottom() - 1.5),
+            )
+            tx += 8.0
+            idx_tooth += 1
+        painter.restore()
+
+        painter.setPen(QPen(Theme.FRAME_HOVER_BORDER if self._hover_drop else Theme.SLOT_LIP, 1.25))
+        painter.drawPath(slot_path)
+
+        # 2. 顶栏状态灯 + 机型编号 + 模式切换/关闭按钮
         led_center, mode_rect, close_rect = self._header_geometry()
         self._draw_top_led(painter, led_center, radius=_led_radius())
 
-        painter.setFont(QFont("Microsoft YaHei", 11, QFont.Weight.Bold))
-        painter.setPen(QColor("#F7DE94"))
+        painter.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
+        painter.setPen(QColor("#FDE68A"))
         painter.drawText(
             QRectF(
-                led_center.x() + 16,
+                led_center.x() + 12.0,
                 mode_rect.top(),
-                mode_rect.left() - led_center.x() - 22,
+                mode_rect.left() - led_center.x() - 16.0,
                 mode_rect.height(),
             ),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            "SHREDDER",
+            "S-01 · SHREDDER",
         )
 
         self._draw_top_button_base(
@@ -1349,8 +1473,7 @@ class ShredderWidget(QWidget):
         )
         self._draw_close_icon(painter, close_rect, pressed=(self._pressed_btn == "close"))
 
-        self._draw_surface_effect_selector(painter)
-
+        # 3. 状态信息屏
         lcd_rect = self._lcd_rect()
         lcd_grad = QLinearGradient(0, lcd_rect.top(), 0, lcd_rect.bottom())
         lcd_grad.setColorAt(0.0, Theme.LCD_TOP)
@@ -1370,112 +1493,19 @@ class ShredderWidget(QWidget):
         painter.fillPath(glare_poly, Theme.LCD_GLARE)
         painter.restore()
 
-        painter.setPen(QPen(Theme.LCD_BORDER, 1.25))
+        painter.setPen(QPen(Theme.LCD_BORDER, 1.15))
         painter.drawPath(lcd_path)
-
         self._draw_lcd_status(painter, lcd_rect)
 
-        slot_rect = self._slot_rect()
-        slot_grad = QLinearGradient(0, slot_rect.top(), 0, slot_rect.bottom())
-        if self._hover_drop:
-            slot_grad.setColorAt(0.0, Theme.SLOT_HOVER_TOP)
-            slot_grad.setColorAt(1.0, Theme.SLOT_HOVER_BOTTOM)
-        else:
-            slot_grad.setColorAt(0.0, Theme.SLOT_DARK_TOP)
-            slot_grad.setColorAt(0.6, Theme.SLOT_DARK_MID)
-            slot_grad.setColorAt(1.0, QColor("#2E1A5E"))
+        # 4. 模式选择器 + 右侧“选文件”按钮
+        self._draw_surface_effect_selector(painter)
+        self._draw_pick_button(painter, self._pick_btn_rect())
 
-        slot_path = QPainterPath()
-        slot_path.addRoundedRect(slot_rect, UPPER_BOX_RADIUS, UPPER_BOX_RADIUS)
-        painter.fillPath(slot_path, slot_grad)
-
+        # 5. 顶部进纸口向下吞入的纸张卡片动画
         painter.save()
-        painter.setClipPath(slot_path)
-        now_ms = float(self._clock.elapsed())
-        active_teeth = bool(self._papers or self._hover_drop)
-        breath = 0.5 + 0.5 * math.sin(now_ms * (0.012 if active_teeth else 0.0035))
-
-        top_bound = slot_rect.top() + 1.0
-        tooth_top_y = slot_rect.bottom() - 6.0
-        roller_h = min(6.0, max(2.0, tooth_top_y - top_bound - 2.0))
-        roller_y = (top_bound + tooth_top_y) / 2.0
-        roller_rect = QRectF(
-            slot_rect.left() + 8.0,
-            roller_y - roller_h / 2.0,
-            slot_rect.width() - 16.0,
-            roller_h,
-        )
-        roller_grad = QLinearGradient(0, roller_rect.top(), 0, roller_rect.bottom())
-        roller_grad.setColorAt(0.0, Theme.ROLLER_LIGHT)
-        roller_grad.setColorAt(0.5, Theme.ROLLER_DARK)
-        roller_grad.setColorAt(1.0, QColor("#120824"))
-        roller_path = QPainterPath()
-        roller_path.addRoundedRect(roller_rect, roller_h / 2.0, roller_h / 2.0)
-        painter.fillPath(roller_path, roller_grad)
-
-        roll_speed = 0.045 if self._papers else (0.025 if self._hover_drop else 0.0045)
-        tick_spacing = 14.0
-        tick_offset = (now_ms * roll_speed) % tick_spacing
-        painter.setPen(QPen(QColor(255, 255, 255, 92 if active_teeth else 40), 1.05))
-        rx = roller_rect.left() + 6.0 + tick_offset
-        while rx < roller_rect.right() - 6.0:
-            painter.drawLine(
-                QPointF(rx, roller_rect.top() + 1.0),
-                QPointF(rx, roller_rect.bottom() - 1.0),
-            )
-            rx += tick_spacing
-
-        pulse = 0.5 + 0.5 * math.sin(now_ms * 0.018)
-
-        if active_teeth:
-            glow_rect = QRectF(
-                slot_rect.left() + 10.0,
-                slot_rect.bottom() - 8.5,
-                slot_rect.width() - 20.0,
-                8.0,
-            )
-            tooth_glow = QColor(Theme.BLADE_TOOTH)
-            tooth_glow.setAlpha(int(36 + 24 * pulse))
-            painter.fillRect(glow_rect, tooth_glow)
-
-        tooth_col = QColor(Theme.BLADE_TOOTH.lighter(115) if active_teeth else Theme.BLADE_TOOTH)
-        if active_teeth:
-            tooth_col.setAlpha(int(225 + 30 * pulse))
-        else:
-            tooth_col.setAlpha(int(68 + 18 * breath))
-
-        tooth_pen = QPen(
-            tooth_col,
-            1.85 if active_teeth else 1.2,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.RoundCap,
-        )
-        painter.setPen(tooth_pen)
-        tx = slot_rect.left() + 14.0
-        idx_tooth = 0
-        while tx < slot_rect.right() - 14.0:
-            bite_dy = (
-                math.sin(now_ms * 0.016 + idx_tooth * 0.7) * 0.9
-                if active_teeth
-                else 0.0
-            )
-            painter.drawLine(
-                QPointF(tx, tooth_top_y + bite_dy),
-                QPointF(tx + 2.4, slot_rect.bottom() - 1.5),
-            )
-            tx += 8.0
-            idx_tooth += 1
-        painter.restore()
-
-        painter.setPen(
-            QPen(Theme.FRAME_HOVER_BORDER if self._hover_drop else Theme.SLOT_LIP, 1.3)
-        )
-        painter.drawPath(slot_path)
-
-        painter.save()
-        painter.setClipPath(shell_path)
-        painter.setClipRect(slot_rect.adjusted(1.0, 1.0, -1.0, -1.0))
-        bite_line_y = slot_rect.bottom() - 2.0
+        feed_clip = QRectF(slot_rect.left(), slot_rect.top() - 18.0, slot_rect.width(), slot_rect.height() + 26.0)
+        painter.setClipRect(feed_clip)
+        bite_line_y = slot_rect.bottom() - 1.0
         for paper in self._papers:
             px = (w - paper.width) / 2.0 + paper.jitter_x
             visible_h = max(2.0, min(paper.height, bite_line_y - paper.y))
@@ -1503,45 +1533,15 @@ class ShredderWidget(QWidget):
             painter.setPen(QPen(border_c, 1.15))
             painter.drawPath(p_path)
 
-            painter.setPen(QPen(QColor(255, 255, 255, int(210 * alpha / 255.0)), 0.9))
-            painter.drawLine(
-                QPointF(p_rect.left() + 5, p_rect.top() + 1.2),
-                QPointF(p_rect.right() - 5, p_rect.top() + 1.2),
-            )
-
             if visible_h >= 12.0:
-                painter.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
+                painter.setFont(QFont("Microsoft YaHei", 8, QFont.Weight.Bold))
                 painter.setPen(text_c)
                 painter.drawText(
-                    QRectF(p_rect.left() + 10, p_rect.top() + 2, p_rect.width() - 20, visible_h - 4),
+                    QRectF(p_rect.left() + 8, p_rect.top() + 2, p_rect.width() - 16, visible_h - 4),
                     Qt.AlignmentFlag.AlignCenter,
                     paper.label,
                 )
         painter.restore()
 
-        tray_rect = self._tray_rect()
-        tray_grad = QLinearGradient(0, tray_rect.top(), 0, tray_rect.bottom())
-        tray_grad.setColorAt(0.0, Theme.TRAY_TOP)
-        tray_grad.setColorAt(0.75, Theme.TRAY_BOTTOM)
-        tray_grad.setColorAt(1.0, QColor("#241447"))
-        tray_path = QPainterPath()
-        tray_path.addRoundedRect(tray_rect, TRAY_BOX_RADIUS, TRAY_BOX_RADIUS)
-        painter.fillPath(tray_path, tray_grad)
-
-        painter.save()
-        painter.setClipPath(tray_path)
-        top_shadow = QLinearGradient(0, tray_rect.top(), 0, tray_rect.top() + 18)
-        top_shadow.setColorAt(0.0, QColor(0, 0, 0, 130))
-        top_shadow.setColorAt(1.0, QColor(0, 0, 0, 0))
-        painter.fillRect(QRectF(tray_rect.left(), tray_rect.top(), tray_rect.width(), 18), top_shadow)
-
-        bottom_glow = QLinearGradient(0, tray_rect.bottom() - 22, 0, tray_rect.bottom())
-        bottom_glow.setColorAt(0.0, QColor(52, 217, 190, 0))
-        bottom_glow.setColorAt(1.0, QColor(52, 217, 190, 26 if self._strips else 12))
-        painter.fillRect(QRectF(tray_rect.left(), tray_rect.bottom() - 22, tray_rect.width(), 22), bottom_glow)
-        painter.restore()
-
-        painter.setPen(QPen(Theme.TRAY_BORDER, 1.3))
-        painter.drawPath(tray_path)
-
-        draw_strips(painter, self._strips, tray_rect)
+        # 6. 下部独立碎屑托盘与堆积层
+        self._draw_lower_tray(painter)

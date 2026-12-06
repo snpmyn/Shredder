@@ -187,6 +187,12 @@ class ShredderWidget(QWidget):
         )
         return screen.availableGeometry()
 
+    def center_on_screen(self) -> None:
+        avail = self._current_screen_avail_rect()
+        x = int(avail.left() + (avail.width() - self.width()) / 2.0)
+        y = int(avail.top() + (avail.height() - self.height()) / 2.0)
+        self.move(x, y)
+
     def _nearest_edge(self) -> str:
         avail = self._current_screen_avail_rect()
         c = self.geometry().center()

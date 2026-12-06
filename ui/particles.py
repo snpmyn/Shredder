@@ -51,6 +51,7 @@ class PileGrain:
     shade_color: QColor
     kind: str
     tilt: float
+    jitter_y: float = 0.0
 
 
 class DebrisPile:
@@ -92,6 +93,7 @@ class DebrisPile:
                     shade_color=QColor(shade_color),
                     kind=effect_mode,
                     tilt=random.uniform(-35.0, 35.0),
+                    jitter_y=random.uniform(-1.5, 1.5),
                 )
             )
 
@@ -144,7 +146,7 @@ class DebrisPile:
             gx = inner_left + g.norm_x * span
             col_idx = min(self.columns - 1, max(0, int(g.norm_x * self.columns)))
             surface_y = bottom_y - self.heights[col_idx]
-            gy = min(bottom_y - 1.5, surface_y + random.uniform(-1.5, 1.5))
+            gy = min(bottom_y - 1.5, surface_y + g.jitter_y)
 
             painter.save()
             painter.translate(gx, gy)

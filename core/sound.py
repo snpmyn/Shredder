@@ -86,3 +86,11 @@ class ShredSoundPlayer:
                     os.remove(self._temp_path)
             except OSError:
                 pass
+            finally:
+                self._temp_path = None
+
+    def __del__(self) -> None:
+        try:
+            self.cleanup()
+        except (OSError, RuntimeError):
+            pass

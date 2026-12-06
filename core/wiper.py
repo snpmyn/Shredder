@@ -3,6 +3,31 @@ import random
 import shutil
 import stat
 
+_DANGEROUS_BASENAMES_LOWER: frozenset[str] = frozenset(
+    {
+        "windows",
+        "system32",
+        "syswow64",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "users",
+        "etc",
+        "bin",
+        "sbin",
+        "usr",
+        "var",
+        "dev",
+        "proc",
+        "sys",
+        "root",
+        "system",
+        "applications",
+        "library",
+        "volumes",
+    }
+)
+
 
 def _make_writable(path: str) -> None:
     try:
@@ -19,28 +44,77 @@ def _handle_remove_readonly(func, path, _exc_info) -> None:
         pass
 
 
+def _is_root_path(abs_path: str) -> bool:
+    drive, tail = os.path.splitdrive(abs_path)
+    if tail in ("", "/", "\\"):
+        return True
+    parent = os.path.dirname(abs_path)
+    return parent == abs_path and not drive
+
+
+def _is_dangerous_system_path(abs_path: str) -> bool:
+    if _is_root_path(abs_path):
+        return True
+
+    norm = os.path.normcase(os.path.abspath(abs_path))
+    parts = [p for p in norm.replace("\\", "/").split("/") if p]
+    if not parts:
+        return True
+
+    # 阻止直接删除常见系统/根目录下的核心系统目录
+    if len(parts) <= 2 and parts[-1] in _DANGEROUS_BASENAMES_LOWER:
+        return True
+
+    # 阻止删除用户主目录本身（如 C:\Users\Alice 或 /Users/alice）
+    home_dir = os.path.normcase(os.path.abspath(os.path.expanduser("~")))
+    if norm == home_dir:
+        return True
+
+    return False
+
+
 def is_safe_target(target_path: str, protected_files: set[str] | None = None) -> tuple[bool, str]:
+    if not target_path:
+        return False, "路径无效"
+
     abs_path = os.path.abspath(target_path)
-    if not os.path.exists(abs_path) and not os.path.islink(abs_path):
+    is_link = os.path.islink(abs_path)
+    if not os.path.exists(abs_path) and not is_link:
         return False, "目标不存在"
 
+    if _is_dangerous_system_path(abs_path):
+        return False, "系统或根目录受保护"
+
+    protected_norm: set[str] = set()
     if protected_files:
         for pf in protected_files:
-            if pf and os.path.abspath(pf) == abs_path:
-                return False, "受保护的运行文件"
+            if pf:
+                protected_norm.add(os.path.normcase(os.path.abspath(pf)))
+                protected_norm.add(os.path.normcase(os.path.realpath(pf)))
+
+    cur_norm = os.path.normcase(abs_path)
+    real_norm = os.path.normcase(os.path.realpath(abs_path))
+    if cur_norm in protected_norm or real_norm in protected_norm:
+        return False, "受保护的运行文件"
+
+    if is_link and _is_dangerous_system_path(os.path.realpath(abs_path)):
+        return False, "链接指向受保护目录"
 
     return True, ""
 
 
-def secure_delete_file(file_path: str, max_overwrite_bytes: int = 16 * 1024 * 1024) -> None:
-    """覆写文件内容 + 随机改名 + 彻底删除（绕过回收站）"""
+def secure_delete_file(file_path: str, max_overwrite_bytes: int = 16 * 1024 * 1024) -> bool:
+    """覆写文件内容 + 随机改名 + 绕过回收站彻底删除"""
     if os.path.islink(file_path):
         _make_writable(file_path)
-        os.unlink(file_path)
-        return
+        try:
+            os.unlink(file_path)
+        except OSError:
+            return False
+        return not os.path.lexists(file_path)
 
     if not os.path.isfile(file_path):
-        return
+        return False
 
     _make_writable(file_path)
 
@@ -72,6 +146,8 @@ def secure_delete_file(file_path: str, max_overwrite_bytes: int = 16 * 1024 * 10
         except OSError:
             pass
 
+    return not os.path.lexists(file_path)
+
 
 def secure_delete_target(
         target_path: str,
@@ -84,28 +160,41 @@ def secure_delete_target(
     abs_path = os.path.abspath(target_path)
 
     if os.path.islink(abs_path) or os.path.isfile(abs_path):
-        secure_delete_file(abs_path)
-        return True, "已彻底粉碎"
+        if secure_delete_file(abs_path):
+            return True, "已彻底粉碎"
+        return False, "文件被占用或无权限"
 
     if os.path.isdir(abs_path):
+        skipped_count = 0
         for root, dirs, files in os.walk(abs_path, topdown=False):
             for name in files:
                 p = os.path.join(root, name)
-                if os.path.exists(p) or os.path.islink(p):
-                    secure_delete_file(p)
+                if os.path.lexists(p):
+                    if not secure_delete_file(p):
+                        skipped_count += 1
             for name in dirs:
                 d = os.path.join(root, name)
                 _make_writable(d)
                 try:
-                    os.rmdir(d)
+                    if os.path.islink(d):
+                        os.unlink(d)
+                    else:
+                        os.rmdir(d)
                 except OSError:
                     shutil.rmtree(d, onerror=_handle_remove_readonly)
+                if os.path.lexists(d):
+                    skipped_count += 1
 
         _make_writable(abs_path)
         try:
             os.rmdir(abs_path)
         except OSError:
             shutil.rmtree(abs_path, onerror=_handle_remove_readonly)
-        return True, "文件夹已彻底粉碎"
+
+        if not os.path.lexists(abs_path) and skipped_count == 0:
+            return True, "文件夹已彻底粉碎"
+        if not os.path.lexists(abs_path):
+            return True, f"文件夹已清理（跳过 {skipped_count} 项）"
+        return False, f"部分残留（跳过 {skipped_count} 项）"
 
     return False, "不支持的目标类型"

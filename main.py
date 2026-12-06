@@ -15,6 +15,7 @@ def main() -> None:
     custom_wav = optional_wav if os.path.isfile(optional_wav) else None
 
     win = ShredderWidget(custom_wav_path=custom_wav)
+    app.aboutToQuit.connect(win.close)
     win.center_on_screen()
     win.show()
     sys.exit(app.exec())

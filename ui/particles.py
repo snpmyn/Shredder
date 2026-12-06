@@ -55,7 +55,7 @@ class PileGrain:
 
 
 class DebrisPile:
-    """底部托盘碎屑堆积层（随粉碎累计高度并绘制山丘状碎屑堆）"""
+    """底部托盘碎屑堆积层（由碎纸屑交错层叠出的实体纸堆）"""
 
     def __init__(self, columns: int = 44, max_pile_height: float = 42.0) -> None:
         self.columns = max(12, columns)
@@ -84,7 +84,7 @@ class DebrisPile:
                     self.heights[idx] + grow_base * weight * random.uniform(0.7, 1.3),
                 )
 
-        if len(self.grains) < 160:
+        if len(self.grains) < 280:
             self.grains.append(
                 PileGrain(
                     norm_x=norm_x,
@@ -92,10 +92,58 @@ class DebrisPile:
                     color=QColor(color),
                     shade_color=QColor(shade_color),
                     kind=effect_mode,
-                    tilt=random.uniform(-35.0, 35.0),
+                    tilt=random.uniform(-42.0, 42.0),
                     jitter_y=random.uniform(-1.5, 1.5),
                 )
             )
+
+    @staticmethod
+    def _draw_single_grain(
+            painter: QPainter,
+            gx: float,
+            gy: float,
+            tilt: float,
+            kind: str,
+            color: QColor,
+            shade_color: QColor,
+            depth_scale: float = 1.0,
+    ) -> None:
+        painter.save()
+        painter.translate(gx, gy)
+        painter.rotate(tilt)
+        if kind == "confetti":
+            s = 4.2 * depth_scale
+            painter.setPen(QPen(shade_color.darker(125), 0.7))
+            painter.setBrush(color)
+            painter.drawRect(QRectF(-s / 2.0, -s / 2.0, s, s))
+        elif kind == "vaporize":
+            r = 2.5 * depth_scale
+            c = QColor(color)
+            c.setAlpha(int(215 * depth_scale))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(c)
+            painter.drawEllipse(QPointF(0.0, 0.0), r, r)
+        elif kind == "reel":
+            h_len = 4.4 * depth_scale
+            painter.setPen(
+                QPen(
+                    color,
+                    max(1.2, 1.6 * depth_scale),
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                )
+            )
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawLine(QPointF(-h_len, 0.0), QPointF(h_len, 0.0))
+        else:
+            hw = 2.3 * depth_scale
+            hh = 4.8 * depth_scale
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(color)
+            painter.drawRect(QRectF(-hw, -hh, hw, hh * 2.0))
+            painter.setBrush(shade_color)
+            painter.drawRect(QRectF(0.0, -hh, hw, hh * 2.0))
+        painter.restore()
 
     def draw(self, painter: QPainter, tray: QRectF) -> None:
         if max(self.heights) <= 0.2 and not self.grains:
@@ -110,7 +158,7 @@ class DebrisPile:
         painter.save()
         painter.setClipRect(tray.adjusted(4, 2, -4, -4))
 
-        # 1. 平滑轮廓堆积层
+        # 1. 下层暗色碎屑填充（替代灰块底座，营造纸堆厚度）
         if max(self.heights) > 0.2:
             smoothed: list[float] = []
             for i in range(self.columns):
@@ -119,27 +167,21 @@ class DebrisPile:
                 next_h = self.heights[i + 1] if i + 1 < self.columns else self.heights[i]
                 smoothed.append(0.22 * prev_h + 0.56 * cur_h + 0.22 * next_h)
 
-            pile_path = QPainterPath()
-            pile_path.moveTo(inner_left, bottom_y)
             for i, h_val in enumerate(smoothed):
+                if h_val <= 1.0:
+                    continue
                 cx = inner_left + (i + 0.5) * step
-                pile_path.lineTo(cx, bottom_y - h_val)
-            pile_path.lineTo(inner_right, bottom_y)
-            pile_path.closeSubpath()
-
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#282C38"))
-            painter.drawPath(pile_path)
-
-            top_pen = QPen(QColor("#F59E0B"), 1.2)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(top_pen)
-            for i in range(len(smoothed) - 1):
-                x1 = inner_left + (i + 0.5) * step
-                y1 = bottom_y - smoothed[i]
-                x2 = inner_left + (i + 1.5) * step
-                y2 = bottom_y - smoothed[i + 1]
-                painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+                rows = max(1, int(h_val // 4.2))
+                for r_idx in range(rows):
+                    frac = (r_idx + 0.5) / max(1, rows)
+                    gy = bottom_y - frac * max(2.0, h_val - 2.0)
+                    gx = cx + math.sin(i * 1.9 + r_idx * 2.3) * (step * 0.42)
+                    tilt = math.cos(i * 1.3 + r_idx * 1.7) * 36.0
+                    base_g = self.grains[(i * 7 + r_idx * 13) % len(self.grains)] if self.grains else None
+                    lit = base_g.color.darker(155) if base_g else QColor("#52586A")
+                    shd = base_g.shade_color.darker(175) if base_g else QColor("#363B48")
+                    kind = base_g.kind if base_g else "strips"
+                    self._draw_single_grain(painter, gx, gy, tilt, kind, lit, shd, depth_scale=0.88)
 
         # 2. 堆积表层彩色碎屑细节
         for g in self.grains:
@@ -147,29 +189,7 @@ class DebrisPile:
             col_idx = min(self.columns - 1, max(0, int(g.norm_x * self.columns)))
             surface_y = bottom_y - self.heights[col_idx]
             gy = min(bottom_y - 1.5, surface_y + g.jitter_y)
-
-            painter.save()
-            painter.translate(gx, gy)
-            painter.rotate(g.tilt)
-            if g.kind == "confetti":
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(g.color)
-                painter.drawRect(QRectF(-2.0, -2.0, 4.0, 4.0))
-            elif g.kind == "vaporize":
-                painter.setPen(Qt.PenStyle.NoPen)
-                c = QColor(g.color)
-                c.setAlpha(190)
-                painter.setBrush(c)
-                painter.drawEllipse(QPointF(0.0, 0.0), 2.4, 2.4)
-            elif g.kind == "reel":
-                painter.setPen(QPen(g.color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawLine(QPointF(-4.0, 0.0), QPointF(4.0, 0.0))
-            else:
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(g.color)
-                painter.drawRect(QRectF(-2.2, -4.5, 4.4, 9.0))
-            painter.restore()
+            self._draw_single_grain(painter, gx, gy, g.tilt, g.kind, g.color, g.shade_color, depth_scale=1.0)
 
         painter.restore()
 

@@ -188,7 +188,6 @@ class ShredderWidget(QWidget):
         """检测拖动完整机身时是否触达或越过屏幕边缘，返回吸附方向"""
         avail = self._current_screen_avail_rect()
         w, h = self.width(), self.height()
-        # 窗口边缘向屏幕外推挤超过该像素，或鼠标已贴近屏幕边缘时触发吸附
         push_threshold = 18
         cursor_threshold = 10
 
@@ -277,7 +276,6 @@ class ShredderWidget(QWidget):
         self.setToolTip("双击放大复原，或直接拖入文件粉碎")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        # 以原窗口中心点对齐后再贴边，视觉过渡更自然
         self.move(
             int(old_center.x() - self.width() / 2.0),
             int(old_center.y() - self.height() / 2.0),
@@ -301,7 +299,6 @@ class ShredderWidget(QWidget):
         self._selector_thumb_x = None
         self._selector_thumb_w = None
 
-        # 以小球中心为锚点展开并钳制到屏幕安全区域内
         desired_x = int(ball_center.x() - self.width() / 2.0)
         desired_y = int(ball_center.y() - self.height() / 2.0)
         x, y = self._snap_window_to_edge(desired_x, desired_y, threshold=0)
@@ -395,8 +392,8 @@ class ShredderWidget(QWidget):
         if self._mini_mode:
             return []
         bar = self._selector_bar_rect()
-        pad = 3.5
-        gap = 4.0
+        pad = 5.5
+        gap = 7.5
         count = len(EFFECT_MODES)
         item_w = (bar.width() - pad * 2.0 - gap * (count - 1)) / count
         item_h = bar.height() - pad * 2.0
@@ -744,7 +741,7 @@ class ShredderWidget(QWidget):
         thumb_grad.setColorAt(1.0, Theme.SELECTOR_ACTIVE_BOT)
 
         thumb_path = QPainterPath()
-        thumb_path.addRoundedRect(thumb_rect, 8.0, 8.0)
+        thumb_path.addRoundedRect(thumb_rect, 7.0, 7.0)
         painter.fillPath(thumb_path, thumb_grad)
         painter.setPen(QPen(Theme.SELECTOR_ACTIVE_BORDER, 1.35))
         painter.drawPath(thumb_path)
@@ -767,10 +764,11 @@ class ShredderWidget(QWidget):
                 r.translate(0.0, 1.0)
 
             if not active and hover_factor > 0.01:
+                shadow_rect = r.adjusted(1.5, 0.5, -1.5, -0.5)
                 seg_path = QPainterPath()
-                seg_path.addRoundedRect(r, 8.0, 8.0)
-                hover_fill = QColor("#F25292")
-                hover_fill.setAlpha(int(28 * hover_factor))
+                seg_path.addRoundedRect(shadow_rect, 6.5, 6.5)
+                hover_fill = QColor("#090414")
+                hover_fill.setAlpha(int(95 * hover_factor))
                 painter.fillPath(seg_path, hover_fill)
                 hover_border = QColor("#F7D060")
                 hover_border.setAlpha(int(85 * hover_factor))

@@ -43,6 +43,7 @@ BALL_SNAP_THRESHOLD_PX: int = 22
 MAX_LABEL_LEN: int = 22
 RESET_STATUS_DELAY_MS: int = 1300
 AUTO_DOCK_DELAY_MS: int = 600
+IDLE_SLOT_REPAINT_INTERVAL_MS: int = 120
 
 
 def _panel_gap() -> float:
@@ -93,6 +94,7 @@ class ShredderWidget(QWidget):
         self._clock = QElapsedTimer()
         self._clock.start()
         self._last_tick_ms: int = self._clock.elapsed()
+        self._last_idle_slot_repaint_ms: int = -IDLE_SLOT_REPAINT_INTERVAL_MS
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="shredder-worker")
 
         project_root = Path(__file__).resolve().parent.parent
@@ -176,6 +178,15 @@ class ShredderWidget(QWidget):
             )
         return screen.availableGeometry()
 
+    def _is_centered_on_screen(self, tol: float = 2.0) -> bool:
+        avail = self._current_screen_avail_rect()
+        center = QPointF(self.geometry().center())
+        screen_center = QPointF(avail.center())
+        return (
+                abs(center.x() - screen_center.x()) <= tol
+                and abs(center.y() - screen_center.y()) <= tol
+        )
+
     def center_on_screen(self) -> None:
         avail = self._current_screen_avail_rect()
         x = int(avail.left() + (avail.width() - self.width()) / 2.0)
@@ -215,27 +226,48 @@ class ShredderWidget(QWidget):
         candidates.sort(key=lambda item: item[0], reverse=True)
         return candidates[0][1]
 
-    def _snap_ball_to_edge(self, edge: str | None = None, anchor_global: QPoint | None = None) -> None:
+    def _snap_ball_to_edge(
+            self,
+            edge: str | None = None,
+            anchor_global: QPoint | None = None,
+            center_on_edge: bool = False,
+    ) -> None:
         avail = self._current_screen_avail_rect(anchor_global)
         margin = Theme.EDGE_SNAP_MARGIN
         w, h = self.width(), self.height()
         target = edge or self._nearest_edge(anchor_global)
         self._dock_edge = target
 
-        x, y = self.x(), self.y()
+        x, y = float(self.x()), float(self.y())
         if target == "right":
             x = avail.right() - w - margin
-            y = max(avail.top() + margin, min(avail.bottom() - h - margin, y))
+            y = (
+                avail.top() + (avail.height() - h) / 2.0
+                if center_on_edge
+                else max(avail.top() + margin, min(avail.bottom() - h - margin, y))
+            )
         elif target == "left":
             x = avail.left() + margin
-            y = max(avail.top() + margin, min(avail.bottom() - h - margin, y))
+            y = (
+                avail.top() + (avail.height() - h) / 2.0
+                if center_on_edge
+                else max(avail.top() + margin, min(avail.bottom() - h - margin, y))
+            )
         elif target == "top":
-            x = max(avail.left() + margin, min(avail.right() - w - margin, x))
+            x = (
+                avail.left() + (avail.width() - w) / 2.0
+                if center_on_edge
+                else max(avail.left() + margin, min(avail.right() - w - margin, x))
+            )
             y = avail.top() + margin
         elif target == "bottom":
-            x = max(avail.left() + margin, min(avail.right() - w - margin, x))
+            x = (
+                avail.left() + (avail.width() - w) / 2.0
+                if center_on_edge
+                else max(avail.left() + margin, min(avail.right() - w - margin, x))
+            )
             y = avail.bottom() - h - margin
-        self.move(int(x), int(y))
+        self.move(int(round(x)), int(round(y)))
 
     def _snap_window_to_edge(
             self,
@@ -272,7 +304,12 @@ class ShredderWidget(QWidget):
         x, y = self._snap_window_to_edge(self.x(), self.y(), threshold=0, anchor_global=anchor_global)
         self.move(x, y)
 
-    def _dock_to_ball(self, edge: str | None = None, anchor_global: QPoint | None = None) -> None:
+    def _dock_to_ball(
+            self,
+            edge: str | None = None,
+            anchor_global: QPoint | None = None,
+            center_on_edge: bool = False,
+    ) -> None:
         if self._papers or self._is_closing:
             return
         self._dock_timer.stop()
@@ -295,7 +332,11 @@ class ShredderWidget(QWidget):
             int(old_center.x() - self.width() / 2.0),
             int(old_center.y() - self.height() / 2.0),
         )
-        self._snap_ball_to_edge(target_edge, anchor_global=anchor_global)
+        self._snap_ball_to_edge(
+            target_edge,
+            anchor_global=anchor_global,
+            center_on_edge=center_on_edge,
+        )
         self.update()
 
     def _expand_from_ball(self) -> None:
@@ -324,7 +365,10 @@ class ShredderWidget(QWidget):
         self._dock_timer.stop()
         self._auto_dock_after_shred = False
         if not self._ball_mode:
-            self._dock_to_ball(self._nearest_edge())
+            if self._is_centered_on_screen():
+                self._dock_to_ball("right", center_on_edge=True)
+            else:
+                self._dock_to_ball(self._nearest_edge(), center_on_edge=False)
         else:
             self._expand_from_ball()
 
@@ -1071,7 +1115,7 @@ class ShredderWidget(QWidget):
             return
         dt = self._delta_sec()
         anim_changed = self._update_selector_animations(dt)
-        needs_repaint = bool(self._papers or self._strips or anim_changed or self._ball_mode)
+        needs_repaint = bool(self._papers or self._strips or anim_changed or self._ball_mode or self._hover_drop)
 
         for paper in list(self._papers):
             if not paper.shredded:
@@ -1109,6 +1153,12 @@ class ShredderWidget(QWidget):
 
         if step_strips(self._strips, self._tray_rect(), dt):
             needs_repaint = True
+
+        if not needs_repaint and not self._ball_mode:
+            now_ms = self._clock.elapsed()
+            if now_ms - self._last_idle_slot_repaint_ms >= IDLE_SLOT_REPAINT_INTERVAL_MS:
+                self._last_idle_slot_repaint_ms = now_ms
+                needs_repaint = True
 
         if needs_repaint:
             self.update()
@@ -1242,6 +1292,31 @@ class ShredderWidget(QWidget):
 
         painter.save()
         painter.setClipPath(slot_path)
+        now_ms = float(self._clock.elapsed())
+        active_teeth = bool(self._papers or self._hover_drop)
+        breath = 0.5 + 0.5 * math.sin(now_ms * (0.012 if active_teeth else 0.0035))
+
+        # 进纸槽引导光带动效：空闲轻柔呼吸，悬停拖入/粉碎时向下流动增强
+        guide_base_y = slot_rect.top() + 6.5
+        guide_y = (
+            guide_base_y + math.sin(now_ms * 0.004) * 1.4
+            if not active_teeth
+            else guide_base_y + ((now_ms * 0.022) % 7.5)
+        )
+        edge_alpha = int((42 if active_teeth else 22) + (46 if active_teeth else 18) * breath)
+        center_alpha = int((135 if active_teeth else 66) + (75 if active_teeth else 34) * breath)
+        guide_grad = QLinearGradient(slot_rect.left() + 16.0, 0.0, slot_rect.right() - 16.0, 0.0)
+        guide_grad.setColorAt(0.0, QColor(247, 208, 96, 0))
+        guide_grad.setColorAt(0.22, QColor(247, 208, 96, edge_alpha))
+        guide_grad.setColorAt(0.5, QColor(56, 232, 198, center_alpha))
+        guide_grad.setColorAt(0.78, QColor(247, 208, 96, edge_alpha))
+        guide_grad.setColorAt(1.0, QColor(247, 208, 96, 0))
+        painter.setPen(QPen(guide_grad, 1.4 if active_teeth else 1.1))
+        painter.drawLine(
+            QPointF(slot_rect.left() + 16.0, guide_y),
+            QPointF(slot_rect.right() - 16.0, guide_y),
+        )
+
         roller_y = slot_rect.center().y() + 3.0
         roller_h = 6.0
         roller_rect = QRectF(
@@ -1258,8 +1333,20 @@ class ShredderWidget(QWidget):
         roller_path.addRoundedRect(roller_rect, roller_h / 2.0, roller_h / 2.0)
         painter.fillPath(roller_path, roller_grad)
 
-        active_teeth = bool(self._papers or self._hover_drop)
-        pulse = 0.5 + 0.5 * math.sin(self._clock.elapsed() * 0.018)
+        # 滚轮滚动刻痕动效：空闲微动，悬停/粉碎时加速转动
+        roll_speed = 0.045 if self._papers else (0.025 if self._hover_drop else 0.0045)
+        tick_spacing = 14.0
+        tick_offset = (now_ms * roll_speed) % tick_spacing
+        painter.setPen(QPen(QColor(255, 255, 255, 92 if active_teeth else 40), 1.05))
+        rx = roller_rect.left() + 6.0 + tick_offset
+        while rx < roller_rect.right() - 6.0:
+            painter.drawLine(
+                QPointF(rx, roller_rect.top() + 1.0),
+                QPointF(rx, roller_rect.bottom() - 1.0),
+            )
+            rx += tick_spacing
+
+        pulse = 0.5 + 0.5 * math.sin(now_ms * 0.018)
 
         if active_teeth:
             glow_rect = QRectF(
@@ -1276,7 +1363,7 @@ class ShredderWidget(QWidget):
         if active_teeth:
             tooth_col.setAlpha(int(225 + 30 * pulse))
         else:
-            tooth_col.setAlpha(95)
+            tooth_col.setAlpha(int(68 + 18 * breath))
 
         tooth_pen = QPen(
             tooth_col,
@@ -1286,12 +1373,19 @@ class ShredderWidget(QWidget):
         )
         painter.setPen(tooth_pen)
         tx = slot_rect.left() + 14.0
+        idx_tooth = 0
         while tx < slot_rect.right() - 14.0:
+            bite_dy = (
+                math.sin(now_ms * 0.016 + idx_tooth * 0.7) * 0.9
+                if active_teeth
+                else 0.0
+            )
             painter.drawLine(
-                QPointF(tx, slot_rect.bottom() - 6.0),
+                QPointF(tx, slot_rect.bottom() - 6.0 + bite_dy),
                 QPointF(tx + 2.4, slot_rect.bottom() - 1.5),
             )
             tx += 8.0
+            idx_tooth += 1
         painter.restore()
 
         painter.setPen(

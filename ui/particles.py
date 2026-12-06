@@ -70,31 +70,32 @@ def _make_grain_at(
         shade_color: QColor,
         depth: float = 1.0,
 ) -> PileGrain:
-    darken_factor = int(102 + (1.0 - depth) * 24)
+    darken_factor = int(105 + (1.0 - depth) * 22)
     lit = QColor(color).darker(darken_factor) if depth < 0.85 else QColor(color)
-    shd = QColor(shade_color).darker(darken_factor + 12) if depth < 0.85 else QColor(shade_color)
+    shd = QColor(shade_color).darker(darken_factor + 10) if depth < 0.85 else QColor(shade_color)
     is_confetti = effect_mode == "confetti"
+    # 统一按碎纸屑模拟参数生成，仅区分长条(strips)与点点(confetti)
     return PileGrain(
         x=x,
         y=y,
-        height_px=random.uniform(3.2, 5.6) if is_confetti else random.uniform(4.2, 8.0),
+        height_px=random.uniform(3.2, 5.0) if is_confetti else random.uniform(4.2, 7.4),
         color=lit,
         shade_color=shd,
         kind="confetti" if is_confetti else "strips",
-        tilt=random.uniform(-65.0, 65.0) if is_confetti else random.uniform(-32.0, 32.0),
-        scale_w=random.uniform(1.05, 1.5) if is_confetti else random.uniform(1.45, 2.05),
-        scale_h=random.uniform(1.0, 1.4) if is_confetti else random.uniform(1.0, 1.4),
+        tilt=random.uniform(-34.0, 34.0) if is_confetti else random.uniform(-24.0, 24.0),
+        scale_w=random.uniform(0.9, 1.2) if is_confetti else random.uniform(1.15, 1.5),
+        scale_h=random.uniform(0.9, 1.2) if is_confetti else random.uniform(0.95, 1.25),
         depth=depth,
-        curve=random.uniform(-1.6, 1.6) if is_confetti else random.uniform(-3.0, 3.0),
+        curve=random.uniform(-1.3, 1.3) if is_confetti else random.uniform(-2.5, 2.5),
     )
 
 
 class DebrisPile:
-    """底部托盘碎屑堆积层（已落颗粒固定不重排、新屑补充到上方、超下方大框2/3高度清空当前一半）"""
+    """底部托盘碎屑堆积层（拟物错落、适度微隙、底边与左右严丝合缝、超下方大框2/3高度全部清空）"""
 
-    def __init__(self, columns: int = 48, max_pile_height: float = 240.0) -> None:
+    def __init__(self, columns: int = 48, max_pile_height: float = 300.0) -> None:
         self.columns = max(16, columns)
-        self.max_pile_height = max_pile_height
+        self.max_pile_height = max(240.0, float(max_pile_height))
         self.heights: list[float] = [0.0] * self.columns
         self.grains: list[PileGrain] = []
 
@@ -107,56 +108,26 @@ class DebrisPile:
         tray_h = max(0.0, tray.height())
         return min(self.max_pile_height, tray_h * (2.0 / 3.0))
 
+    def _col_index_for_x(self, tray: QRectF, x: float) -> int:
+        span = max(1.0, tray.width())
+        norm_x = max(0.0, min(0.9999, (x - tray.left()) / span))
+        return min(self.columns - 1, max(0, int(norm_x * self.columns)))
+
     def _trim_excess_if_needed(self, tray: QRectF) -> None:
-        """当堆积超过下方大框高度的 2/3 时，清空当前现有堆积的一半"""
+        """当堆积超过下方大框高度的 2/3 时，已堆积的全部清空"""
         limit_h = self._two_thirds_limit(tray)
         if limit_h <= 0.0:
             return
         peak_h = max(self.heights) if self.heights else 0.0
-        if peak_h <= limit_h:
-            return
-
-        # 1. 现有高度减半（清空一半高度）
-        new_heights = [h * 0.5 for h in self.heights]
-        new_peak_h = max(new_heights) if new_heights else 0.0
-        self.heights = new_heights
-
-        # 2. 清空当前现有颗粒的一半（保留靠下的一半，并按减半比例下沉到新堆高内）
-        if self.grains:
-            bottom_y = tray.bottom()
-            # 按 y 从大到小排（越靠下 y 越大），取一半作为保留的底层碎屑
-            sorted_by_y = sorted(self.grains, key=lambda g: g.y, reverse=True)
-            keep_count = max(1, len(sorted_by_y) // 2)
-            kept_raw = sorted_by_y[:keep_count]
-
-            scale = (new_peak_h / peak_h) if peak_h > 1e-6 else 0.5
-            kept_adjusted: list[PileGrain] = []
-            for g in kept_raw:
-                dist_from_bottom = max(0.0, bottom_y - g.y)
-                new_y = min(bottom_y - 1.5, bottom_y - dist_from_bottom * scale)
-                kept_adjusted.append(
-                    PileGrain(
-                        x=g.x,
-                        y=new_y,
-                        height_px=g.height_px,
-                        color=g.color,
-                        shade_color=g.shade_color,
-                        kind=g.kind,
-                        tilt=g.tilt,
-                        scale_w=g.scale_w,
-                        scale_h=g.scale_h,
-                        depth=g.depth,
-                        curve=g.curve,
-                    )
-                )
-            self.grains = kept_adjusted
+        if peak_h > limit_h:
+            self.clear()
 
     def trim_excess_if_needed(self, tray: QRectF) -> None:
-        """公开接口：超过下方大框 2/3 高度时清空当前现有堆积的一半"""
+        """公开接口：超过下方大框 2/3 高度时全部清空"""
         self._trim_excess_if_needed(tray)
 
     def _smooth_column_height(self, idx: int) -> float:
-        """平滑相邻列高度，避免出现尖锐波浪"""
+        """平滑相邻列高度，保留自然的错落起伏"""
         if not self.heights:
             return 0.0
         idx = max(0, min(self.columns - 1, idx))
@@ -166,31 +137,26 @@ class DebrisPile:
             n_idx = idx + offset
             if 0 <= n_idx < self.columns:
                 dist = abs(offset)
-                w = 1.0 if dist == 0 else (0.78 if dist == 1 else (0.52 if dist == 2 else 0.25))
+                w = 1.0 if dist == 0 else (0.74 if dist == 1 else (0.46 if dist == 2 else 0.22))
                 total_w += w
                 total_h += self.heights[n_idx] * w
         return total_h / max(1e-6, total_w)
 
     def surface_y_at(self, tray: QRectF, x: float) -> float:
-        span = max(1.0, tray.width())
-        norm_x = max(0.0, min(0.9999, (x - tray.left()) / span))
-        col_idx = min(self.columns - 1, max(0, int(norm_x * self.columns)))
+        col_idx = self._col_index_for_x(tray, x)
         return tray.bottom() - self._smooth_column_height(col_idx)
 
     def deposit_at(self, tray: QRectF, x: float, effect_mode: str, color: QColor, shade_color: QColor) -> None:
         inner_left = tray.left()
         inner_right = tray.right()
         bottom_y = tray.bottom()
-        span = max(1.0, inner_right - inner_left)
 
-        clamped_x = max(inner_left + 2.0, min(inner_right - 2.0, x))
-        norm_x = max(0.0, min(0.9999, (clamped_x - inner_left) / span))
-        col = int(norm_x * self.columns)
+        clamped_x = max(inner_left + 1.0, min(inner_right - 1.0, x))
+        col = self._col_index_for_x(tray, clamped_x)
         kind = "confetti" if effect_mode == "confetti" else "strips"
 
-        cur_surf_y = self.surface_y_at(tray, clamped_x)
-
-        grow_base = 1.85 if kind == "confetti" else 1.7
+        # 统一按碎纸屑的增长节奏往上堆
+        grow_base = 1.45
         for offset in (-4, -3, -2, -1, 0, 1, 2, 3, 4):
             idx = col + offset
             if 0 <= idx < self.columns:
@@ -205,32 +171,37 @@ class DebrisPile:
                     self.heights[idx] + grow_base * weight * random.uniform(0.94, 1.06),
                 )
 
-        new_surf_y = self.surface_y_at(tray, clamped_x)
-        top_y = min(cur_surf_y, new_surf_y)
-        bot_y = max(cur_surf_y, new_surf_y)
+        surf_y = self.surface_y_at(tray, clamped_x)
 
-        extra_count = 4 if kind == "confetti" else 3
-        for i in range(extra_count):
+        # 1. 表面错落补充：保留适度微隙，不挤成死板色块，也不散成孤岛
+        fill_count = 3 if kind == "confetti" else 2
+        for _ in range(fill_count):
             gx = max(
-                inner_left + 1.0,
-                min(inner_right - 1.0, clamped_x + random.uniform(-7.5, 7.5)),
+                inner_left + 0.5,
+                min(inner_right - 0.5, clamped_x + random.uniform(-6.0, 6.0)),
             )
-            t = i / max(1, extra_count - 1)
-            gy = top_y - random.uniform(0.0, 2.5) + t * max(1.0, (bot_y - top_y))
-            gy = max(tray.top() + 2.0, min(bottom_y - 1.5, gy))
-            depth = random.uniform(0.65, 1.0)
-            self.grains.append(
-                _make_grain_at(
-                    gx,
-                    gy,
-                    kind,
-                    color,
-                    shade_color,
-                    depth=depth,
-                )
-            )
+            gy = surf_y + random.uniform(-0.8, 3.6)
+            gy = max(tray.top() + 2.0, min(bottom_y - 1.0, gy))
+            depth = random.uniform(0.72, 1.0)
+            self.grains.append(_make_grain_at(gx, gy, kind, color, shade_color, depth=depth))
 
-        # 落屑并补充后，若超过下方大框高度的 2/3，则清空当前现有堆积的一半
+        # 2. 底部底座补实：保证底部边缘严丝合缝，没有缝隙
+        base_x = max(inner_left + 0.5, min(inner_right - 0.5, clamped_x + random.uniform(-8.0, 8.0)))
+        base_y = bottom_y - random.uniform(0.8, 4.0)
+        self.grains.append(_make_grain_at(base_x, base_y, kind, color, shade_color, depth=0.78))
+
+        # 3. 左右边缘贴壁补实：靠近左右边框时额外贴边落一颗，防止左右出现空隙
+        edge_band = 18.0
+        if clamped_x - inner_left <= edge_band:
+            ex = inner_left + random.uniform(0.5, 4.5)
+            ey = random.uniform(max(surf_y - 1.0, bottom_y - 28.0), bottom_y - 1.0)
+            self.grains.append(_make_grain_at(ex, ey, kind, color, shade_color, depth=0.82))
+        elif inner_right - clamped_x <= edge_band:
+            ex = inner_right - random.uniform(0.5, 4.5)
+            ey = random.uniform(max(surf_y - 1.0, bottom_y - 28.0), bottom_y - 1.0)
+            self.grains.append(_make_grain_at(ex, ey, kind, color, shade_color, depth=0.82))
+
+        # 落屑并补充后，若超过下方大框高度的 2/3，则已堆积的全部清空
         self._trim_excess_if_needed(tray)
 
     @staticmethod
@@ -250,33 +221,28 @@ class DebrisPile:
         painter.save()
         painter.translate(gx, gy)
         painter.rotate(tilt)
-        alpha_scale = max(0.92, min(1.0, 0.92 + 0.08 * depth))
+        alpha_scale = max(0.95, min(1.0, 0.95 + 0.05 * depth))
 
         if kind == "confetti":
-            w = 4.6 * scale_w
-            h = 3.8 * scale_h
+            # 粒子：拟物小点点，留有自然微隙
+            r = 1.9 * max(scale_w, scale_h)
             c = QColor(color)
             c.setAlpha(int(255 * alpha_scale))
-            edge = QColor(shade_color.darker(128))
-            edge.setAlpha(int(215 * alpha_scale))
-            grain_path = QPainterPath()
-            grain_path.moveTo(-w * 0.5, -h * 0.45 + curve * 0.25)
-            grain_path.lineTo(w * 0.5, -h * 0.5)
-            grain_path.lineTo(w * 0.44, h * 0.5 + curve * 0.25)
-            grain_path.lineTo(-w * 0.46, h * 0.45)
-            grain_path.closeSubpath()
-            painter.setPen(QPen(edge, 0.6))
+            edge = QColor(shade_color.darker(126))
+            edge.setAlpha(int(155 * alpha_scale))
+            painter.setPen(QPen(edge, 0.55))
             painter.setBrush(c)
-            painter.drawPath(grain_path)
+            painter.drawEllipse(QRectF(-r, -r * 0.85, r * 2.0, r * 1.7))
         else:
-            hw = 6.6 * scale_w
-            hh = 2.6 * scale_h
+            # 碎纸屑：双面折弯长条，凸显拟物层次
+            hw = 6.8 * scale_w
+            hh = 2.3 * scale_h
             lit = QColor(color)
             lit.setAlpha(int(255 * alpha_scale))
             shd = QColor(shade_color)
             shd.setAlpha(int(255 * alpha_scale))
-            edge = QColor(shade_color.darker(132))
-            edge.setAlpha(int(175 * alpha_scale))
+            edge = QColor(shade_color.darker(130))
+            edge.setAlpha(int(150 * alpha_scale))
 
             left_strip = QPainterPath()
             left_strip.moveTo(-hw, -hh * 0.75)
@@ -300,28 +266,14 @@ class DebrisPile:
         painter.restore()
 
     def draw(self, painter: QPainter, tray: QRectF) -> None:
-        smoothed = [self._smooth_column_height(i) for i in range(self.columns)]
-        max_h = max(smoothed) if smoothed else 0.0
-        if max_h <= 0.2 and not self.grains:
+        if not self.grains and all(h <= 0.2 for h in self.heights):
             return
-
-        inner_left = tray.left()
-        inner_right = tray.right()
-        bottom_y = tray.bottom()
-        span = max(1.0, inner_right - inner_left)
 
         painter.save()
         tray_clip = QPainterPath()
         tray_clip.addRoundedRect(tray, TRAY_CORNER_RADIUS, TRAY_CORNER_RADIUS)
         painter.setClipPath(tray_clip)
 
-        # 底部实心底衬：仅托底防止最底部漏出托盘背景
-        if max_h > 0.2:
-            base_h = min(10.0, max_h * 0.45)
-            base_rect = QRectF(inner_left, bottom_y - base_h, span, base_h + 2.0)
-            painter.fillRect(base_rect, QColor("#252A36"))
-
-        # 直接按已落定颗粒的固定坐标绘制，每次只补充新碎屑，不再整堆重排
         for g in self.grains:
             if g.y < tray.top() + 1.0:
                 continue
@@ -492,15 +444,10 @@ def draw_strips(painter: QPainter, strips: list[ConfettiStrip], tray_rect: QRect
         half_w = strip.w / 2.0
         half_h = strip.h / 2.0
         if strip.kind == "confetti":
-            chip = QPainterPath()
-            chip.moveTo(-half_w, -half_h + strip.curl * 0.3)
-            chip.lineTo(half_w, -half_h)
-            chip.lineTo(half_w * 0.9, half_h + strip.curl * 0.3)
-            chip.lineTo(-half_w * 0.9, half_h)
-            chip.closeSubpath()
-            painter.fillPath(chip, lit_col)
-            painter.setPen(QPen(dark_col, 0.75))
-            painter.drawPath(chip)
+            r = max(1.8, min(half_w, half_h) * 0.8)
+            painter.setPen(QPen(dark_col, 0.55))
+            painter.setBrush(lit_col)
+            painter.drawEllipse(QRectF(-r, -r * 0.85, r * 2.0, r * 1.7))
         else:
             bend = strip.curl * 0.55
             left_half = QPainterPath()

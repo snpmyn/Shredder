@@ -1030,7 +1030,8 @@ class ShredderWidget(QWidget):
         if event.mimeData().hasUrls():
             self._dock_timer.stop()
             self._reset_timer.stop()
-            event.acceptProposedAction()
+            event.setDropAction(Qt.DropAction.IgnoreAction)
+            event.accept()
             self._hover_drop = True
             self._led_color = Theme.LED_HOVER
             self._status_msg = "松开鼠标开始粉碎"
@@ -1073,7 +1074,8 @@ class ShredderWidget(QWidget):
             added += 1
 
         if added > 0:
-            event.acceptProposedAction()
+            event.setDropAction(Qt.DropAction.IgnoreAction)
+            event.accept()
             self._led_color = Theme.LED_SHREDDING
             self._status_msg = f"正在粉碎 {len(self._papers)}"
             self._sound.start()

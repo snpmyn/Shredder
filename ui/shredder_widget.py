@@ -87,6 +87,7 @@ class ShredderWidget(QWidget):
         # 粉碎模式长条框平滑过渡状态
         self._selector_thumb_x: float | None = None
         self._selector_thumb_w: float | None = None
+        # noinspection PyTypeChecker
         self._mode_hover_anim: dict[str, float] = {m: 0.0 for m, _, _ in EFFECT_MODES}
 
         self._clock = QElapsedTimer()

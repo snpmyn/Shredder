@@ -1297,29 +1297,11 @@ class ShredderWidget(QWidget):
         active_teeth = bool(self._papers or self._hover_drop)
         breath = 0.5 + 0.5 * math.sin(now_ms * (0.012 if active_teeth else 0.0035))
 
-        # 进纸槽引导光带动效：空闲轻柔呼吸，悬停拖入/粉碎时向下流动增强
-        guide_base_y = slot_rect.top() + 6.5
-        guide_y = (
-            guide_base_y + math.sin(now_ms * 0.004) * 1.4
-            if not active_teeth
-            else guide_base_y + ((now_ms * 0.022) % 7.5)
-        )
-        edge_alpha = int((42 if active_teeth else 22) + (46 if active_teeth else 18) * breath)
-        center_alpha = int((135 if active_teeth else 66) + (75 if active_teeth else 34) * breath)
-        guide_grad = QLinearGradient(slot_rect.left() + 16.0, 0.0, slot_rect.right() - 16.0, 0.0)
-        guide_grad.setColorAt(0.0, QColor(247, 208, 96, 0))
-        guide_grad.setColorAt(0.22, QColor(247, 208, 96, edge_alpha))
-        guide_grad.setColorAt(0.5, QColor(56, 232, 198, center_alpha))
-        guide_grad.setColorAt(0.78, QColor(247, 208, 96, edge_alpha))
-        guide_grad.setColorAt(1.0, QColor(247, 208, 96, 0))
-        painter.setPen(QPen(guide_grad, 1.4 if active_teeth else 1.1))
-        painter.drawLine(
-            QPointF(slot_rect.left() + 16.0, guide_y),
-            QPointF(slot_rect.right() - 16.0, guide_y),
-        )
-
-        roller_y = slot_rect.center().y() + 3.0
-        roller_h = 6.0
+        # 滚轮长条在“进纸框上边”与“底部黄色短线顶部”之间垂直居中
+        top_bound = slot_rect.top() + 1.0
+        tooth_top_y = slot_rect.bottom() - 6.0
+        roller_h = min(6.0, max(2.0, tooth_top_y - top_bound - 2.0))
+        roller_y = (top_bound + tooth_top_y) / 2.0
         roller_rect = QRectF(
             slot_rect.left() + 8.0,
             roller_y - roller_h / 2.0,
@@ -1382,7 +1364,7 @@ class ShredderWidget(QWidget):
                 else 0.0
             )
             painter.drawLine(
-                QPointF(tx, slot_rect.bottom() - 6.0 + bite_dy),
+                QPointF(tx, tooth_top_y + bite_dy),
                 QPointF(tx + 2.4, slot_rect.bottom() - 1.5),
             )
             tx += 8.0

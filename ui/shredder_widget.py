@@ -383,9 +383,13 @@ class ShredderWidget(QWidget):
         fw = Theme.MINI_FRAME_WIDTH if self._mini_mode else Theme.FRAME_WIDTH
         return shell.adjusted(fw, fw, -fw, -fw)
 
+    def _led_radius(self) -> float:
+        return 3.5 if self._mini_mode else 5.0
+
     def _header_geometry(self) -> tuple[QPointF, QRectF, QRectF]:
         panel = self._inner_panel_rect()
         gap_v = _panel_gap()
+        led_r = self._led_radius()
         if self._mini_mode:
             btn_top = panel.top() + 8.0
             edge_pad = 8.0
@@ -398,7 +402,8 @@ class ShredderWidget(QWidget):
             gap = 8.0
 
         center_y = btn_top + btn_size / 2.0
-        led_center = QPointF(panel.left() + edge_pad + btn_size / 2.0, center_y)
+        # 小点左边缘到 panel.left() 的距离与叉号右边缘到 panel.right() 的距离保持一致（均为 edge_pad）
+        led_center = QPointF(panel.left() + edge_pad + led_r, center_y)
 
         close_rect = QRectF(
             panel.right() - edge_pad - btn_size,
@@ -1030,12 +1035,14 @@ class ShredderWidget(QWidget):
         if event.mimeData().hasUrls():
             self._dock_timer.stop()
             self._reset_timer.stop()
-            event.setDropAction(Qt.DropAction.IgnoreAction)
-            event.accept()
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.acceptProposedAction()
             self._hover_drop = True
             self._led_color = Theme.LED_HOVER
             self._status_msg = "松开鼠标开始粉碎"
             self.update()
+        else:
+            event.ignore()
 
     def dragLeaveEvent(self, event) -> None:
         self._hover_drop = False
@@ -1046,6 +1053,7 @@ class ShredderWidget(QWidget):
     def dropEvent(self, event: QDropEvent) -> None:
         self._hover_drop = False
         if not event.mimeData().hasUrls():
+            event.ignore()
             return
 
         urls = list(event.mimeData().urls())
@@ -1067,19 +1075,23 @@ class ShredderWidget(QWidget):
             item = PaperItem(
                 path=local_path,
                 label=base_name,
-                y=slot_rect.top() - 26.0 - added * 16.0,
-                target_y=slot_rect.bottom() - 2.0,
+                y=slot_rect.top() - 12.0 - added * 16.0,
+                target_y=slot_rect.bottom() + 20.0,
             )
             self._papers.append(item)
             added += 1
 
         if added > 0:
-            event.setDropAction(Qt.DropAction.IgnoreAction)
-            event.accept()
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.acceptProposedAction()
             self._led_color = Theme.LED_SHREDDING
             self._status_msg = f"正在粉碎 {len(self._papers)}"
             self._sound.start()
             self.update()
+        else:
+            event.ignore()
+            if not self._papers:
+                self._reset_idle()
 
     def _on_wipe_done(self, paper: PaperItem, ok: bool, msg: str) -> None:
         if self._is_closing or not self.isVisible():
@@ -1124,7 +1136,7 @@ class ShredderWidget(QWidget):
                 dist = max(0.0, paper.target_y - paper.y)
                 speed_px_per_sec = 215.0 if dist > 18.0 else 155.0
                 paper.y += speed_px_per_sec * dt
-                if dist < 20.0:
+                if dist < 24.0:
                     paper.jitter_x = math.sin(self._clock.elapsed() * 0.068) * 1.15
                 else:
                     paper.jitter_x = 0.0
@@ -1182,7 +1194,6 @@ class ShredderWidget(QWidget):
         glow.setColorAt(1.0, QColor(0, 0, 0, 0))
         painter.fillRect(QRectF(0, 0, w, h), glow)
 
-        # 均匀过渡的径向渐变，色阶平缓、明暗自然
         ball_grad = QRadialGradient(cx - radius * 0.16, cy - radius * 0.16, radius * 1.15)
         ball_grad.setColorAt(0.0, QColor("#F78BB5"))
         ball_grad.setColorAt(0.35, Theme.FRAME_TOP)
@@ -1221,7 +1232,7 @@ class ShredderWidget(QWidget):
         shell_path = self._draw_modern_shell(painter, shell, Theme.SHELL_RADIUS)
 
         led_center, mode_rect, close_rect = self._header_geometry()
-        self._draw_top_led(painter, led_center, radius=5.0)
+        self._draw_top_led(painter, led_center, radius=self._led_radius())
 
         painter.setFont(QFont("Microsoft YaHei", 11, QFont.Weight.Bold))
         painter.setPen(QColor("#F7DE94"))
@@ -1299,7 +1310,6 @@ class ShredderWidget(QWidget):
         active_teeth = bool(self._papers or self._hover_drop)
         breath = 0.5 + 0.5 * math.sin(now_ms * (0.012 if active_teeth else 0.0035))
 
-        # 滚轮长条在“进纸框上边”与“底部黄色短线顶部”之间垂直居中
         top_bound = slot_rect.top() + 1.0
         tooth_top_y = slot_rect.bottom() - 6.0
         roller_h = min(6.0, max(2.0, tooth_top_y - top_bound - 2.0))
@@ -1318,7 +1328,6 @@ class ShredderWidget(QWidget):
         roller_path.addRoundedRect(roller_rect, roller_h / 2.0, roller_h / 2.0)
         painter.fillPath(roller_path, roller_grad)
 
-        # 滚轮滚动刻痕动效：空闲微动，悬停/粉碎时加速转动
         roll_speed = 0.045 if self._papers else (0.025 if self._hover_drop else 0.0045)
         tick_spacing = 14.0
         tick_offset = (now_ms * roll_speed) % tick_spacing

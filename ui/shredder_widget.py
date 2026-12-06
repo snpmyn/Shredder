@@ -181,7 +181,7 @@ class ShredderWidget(QWidget):
             "top": abs(c.y() - avail.top()),
             "bottom": abs(avail.bottom() - c.y()),
         }
-        return min(dists, key=dists.get)
+        return min(dists, key=lambda edge: dists[edge])
 
     def _snap_ball_to_edge(self, edge: str | None = None) -> None:
         avail = self._current_screen_avail_rect()

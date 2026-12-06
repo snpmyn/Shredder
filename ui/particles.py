@@ -19,6 +19,12 @@ class PaperItem:
     shredded: bool = False
     submitted: bool = False
     jitter_x: float = 0.0
+    is_small: bool = False
+    delete_finished: bool = False
+    delete_ok: bool = False
+    delete_msg: str = ""
+    start_ms: int = 0
+    finish_ready_ms: int = 0
 
 
 @dataclass
@@ -45,6 +51,9 @@ def spawn_strips_for_mode(
         count: int,
         success: bool,
 ) -> None:
+    if not success:
+        return
+
     tray_left = tray.left() + 10.0
     tray_right = tray.right() - 10.0
     tray_top_y = tray.top() + 10.0
@@ -52,7 +61,7 @@ def spawn_strips_for_mode(
 
     if effect_mode == "confetti":
         actual_count = count * 2
-        palette = Theme.SUCCESS_STRIPS if success else Theme.WARN_STRIPS
+        palette = Theme.SUCCESS_STRIPS
         for _ in range(actual_count):
             base_col = random.choice(palette)
             strips.append(
@@ -76,11 +85,7 @@ def spawn_strips_for_mode(
 
     if effect_mode == "vaporize":
         actual_count = count + 14
-        glow_palette = (
-            [QColor("#F7C948"), QColor("#F25292"), QColor("#34D9BE")]
-            if success
-            else Theme.WARN_STRIPS
-        )
+        glow_palette = [QColor("#F7C948"), QColor("#F25292"), QColor("#34D9BE")]
         for _ in range(actual_count):
             base_col = random.choice(glow_palette)
             strips.append(
@@ -103,16 +108,12 @@ def spawn_strips_for_mode(
         return
 
     if effect_mode == "reel":
-        palette = (
-            [
-                QColor("#F25292"),
-                QColor("#38A3E8"),
-                QColor("#F7C948"),
-                QColor("#B37FEB"),
-            ]
-            if success
-            else Theme.WARN_STRIPS
-        )
+        palette = [
+            QColor("#F25292"),
+            QColor("#38A3E8"),
+            QColor("#F7C948"),
+            QColor("#B37FEB"),
+        ]
         for _ in range(count):
             base_col = random.choice(palette)
             strips.append(
@@ -134,7 +135,7 @@ def spawn_strips_for_mode(
             )
         return
 
-    palette = Theme.SUCCESS_STRIPS if success else Theme.WARN_STRIPS
+    palette = Theme.SUCCESS_STRIPS
     for _ in range(count):
         base_col = random.choice(palette)
         strips.append(

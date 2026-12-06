@@ -28,6 +28,8 @@ _DANGEROUS_BASENAMES_LOWER: frozenset[str] = frozenset(
     }
 )
 
+SMALL_FILE_THRESHOLD_BYTES: int = 64 * 1024
+
 
 def _make_writable(path: str) -> None:
     try:
@@ -109,6 +111,60 @@ def is_safe_target(target_path: str, protected_files: set[str] | None = None) ->
         return False, "链接指向受保护目录"
 
     return True, ""
+
+
+def can_delete_target(target_path: str, protected_files: set[str] | None = None) -> tuple[bool, str]:
+    """拖入时前置判断是否支持删除；若不支持，返回 (False, 不可删除原因)"""
+    ok, reason = is_safe_target(target_path, protected_files=protected_files)
+    if not ok:
+        return False, reason
+
+    abs_path = os.path.abspath(target_path)
+    parent_dir = os.path.dirname(abs_path)
+    if not parent_dir or not os.path.isdir(parent_dir):
+        return False, "父目录不可访问"
+
+    if not os.access(parent_dir, os.W_OK | os.X_OK):
+        return False, "父目录无删除权限"
+
+    if os.path.islink(abs_path):
+        return True, ""
+
+    if os.path.isfile(abs_path):
+        if not os.access(abs_path, os.R_OK | os.W_OK):
+            # 允许通过 _make_writable 尝试修改只读属性，但若仍不可写则提示只读/无权限
+            if not os.access(abs_path, os.W_OK):
+                return False, "文件只读或无写权限"
+        try:
+            with open(abs_path, "r+b"):
+                pass
+        except PermissionError:
+            return False, "文件正被占用或无权限"
+        except OSError as exc:
+            return False, f"文件无法访问({exc.strerror or 'I/O错误'})"
+        return True, ""
+
+    if os.path.isdir(abs_path):
+        if not os.access(abs_path, os.R_OK | os.W_OK | os.X_OK):
+            return False, "文件夹无访问或删除权限"
+        return True, ""
+
+    return False, "不支持的目标类型"
+
+
+def is_small_target(target_path: str, threshold_bytes: int = SMALL_FILE_THRESHOLD_BYTES) -> bool:
+    """判断目标是否为过小文件（目录默认不算过小单文件）"""
+    if not target_path:
+        return True
+    abs_path = os.path.abspath(target_path)
+    if os.path.islink(abs_path):
+        return True
+    if os.path.isfile(abs_path):
+        try:
+            return os.path.getsize(abs_path) < threshold_bytes
+        except OSError:
+            return True
+    return False
 
 
 def secure_delete_file(file_path: str, max_overwrite_bytes: int = 16 * 1024 * 1024) -> bool:

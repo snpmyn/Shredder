@@ -22,7 +22,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from core.sound import ShredSoundPlayer
-from core.wiper import secure_delete_target
+from core.wiper import can_delete_target, is_small_target, secure_delete_target
 from ui.particles import ConfettiStrip, PaperItem, draw_strips, spawn_strips_for_mode, step_strips
 from ui.theme import Theme
 
@@ -44,6 +44,10 @@ MAX_LABEL_LEN: int = 22
 RESET_STATUS_DELAY_MS: int = 1300
 AUTO_DOCK_DELAY_MS: int = 600
 IDLE_SLOT_REPAINT_INTERVAL_MS: int = 120
+MIN_SHRED_DURATION_MS: int = 350
+STRIP_SUSTAIN_INTERVAL_MS: int = 90
+STRIP_SUSTAIN_BATCH_COUNT: int = 8
+MAX_ACTIVE_STRIPS: int = 140
 
 
 def _panel_gap() -> float:
@@ -95,6 +99,7 @@ class ShredderWidget(QWidget):
         self._clock.start()
         self._last_tick_ms: int = self._clock.elapsed()
         self._last_idle_slot_repaint_ms: int = -IDLE_SLOT_REPAINT_INTERVAL_MS
+        self._last_strip_spawn_ms: int = -STRIP_SUSTAIN_INTERVAL_MS
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="shredder-worker")
 
         project_root = Path(__file__).resolve().parent.parent
@@ -1048,6 +1053,62 @@ class ShredderWidget(QWidget):
             self._reset_idle()
         self.update()
 
+    def _spawn_initial_strips_if_needed(self) -> None:
+        if self._mini_mode or self._ball_mode:
+            return
+        if len(self._strips) < 24:
+            spawn_strips_for_mode(
+                self._strips,
+                self._tray_rect(),
+                self._effect_mode,
+                count=28,
+                success=True,
+            )
+            self._last_strip_spawn_ms = self._clock.elapsed()
+
+    def _sustain_strips_during_delete(self, now_ms: int) -> None:
+        if self._mini_mode or self._ball_mode:
+            return
+        has_active_delete = any(not p.delete_finished for p in self._papers)
+        if not has_active_delete:
+            return
+        if now_ms - self._last_strip_spawn_ms >= STRIP_SUSTAIN_INTERVAL_MS:
+            self._last_strip_spawn_ms = now_ms
+            if len(self._strips) < MAX_ACTIVE_STRIPS:
+                spawn_strips_for_mode(
+                    self._strips,
+                    self._tray_rect(),
+                    self._effect_mode,
+                    count=STRIP_SUSTAIN_BATCH_COUNT,
+                    success=True,
+                )
+
+    def _finalize_paper_item(self, paper: PaperItem) -> None:
+        if self._is_closing or not self.isVisible():
+            return
+        if paper in self._papers:
+            self._papers.remove(paper)
+
+        if not self._papers:
+            self._sound.stop()
+            if paper.delete_ok:
+                self._schedule_idle_reset(
+                    status_text=paper.delete_msg or "已彻底粉碎",
+                    led_color=Theme.LED_IDLE,
+                )
+            else:
+                self._schedule_idle_reset(
+                    status_text=f"无法删除: {paper.delete_msg}",
+                    led_color=Theme.LED_IDLE,
+                )
+            if self._auto_dock_after_shred:
+                self._auto_dock_after_shred = False
+                self._dock_timer.start(AUTO_DOCK_DELAY_MS)
+        else:
+            self._status_msg = f"正在粉碎 {len(self._papers)}"
+
+        self.update()
+
     def dropEvent(self, event: QDropEvent) -> None:
         self._hover_drop = False
         if not event.mimeData().hasUrls():
@@ -1057,82 +1118,95 @@ class ShredderWidget(QWidget):
         urls = list(event.mimeData().urls())
         self._dock_timer.stop()
         self._reset_timer.stop()
+
+        supported_paths: list[str] = []
+        unsupported_reasons: list[str] = []
+        seen_norms: set[str] = {
+            os.path.normcase(os.path.abspath(p.path)) for p in self._papers
+        }
+
+        for url in urls:
+            local_path = url.toLocalFile()
+            if not local_path:
+                unsupported_reasons.append("路径无效")
+                continue
+            norm_path = os.path.normcase(os.path.abspath(local_path))
+            if norm_path in seen_norms:
+                continue
+            seen_norms.add(norm_path)
+
+            can_del, reason = can_delete_target(local_path, protected_files=self._protected_files)
+            if can_del:
+                supported_paths.append(local_path)
+            else:
+                unsupported_reasons.append(reason or "不支持删除")
+
+        if not supported_paths:
+            event.ignore()
+            if not self._papers:
+                reason_text = unsupported_reasons[0] if unsupported_reasons else "不支持删除"
+                self._led_color = Theme.LED_IDLE
+                self._status_msg = f"无法删除: {reason_text}"
+                self._reset_timer.start(RESET_STATUS_DELAY_MS)
+            self.update()
+            return
+
         if self._ball_mode:
             self._auto_dock_after_shred = True
             self._expand_from_ball()
 
         slot_rect = self._slot_rect()
-        queued_norms = {os.path.normcase(os.path.abspath(p.path)) for p in self._papers}
+        now_ms = self._clock.elapsed()
         added = 0
-        for url in urls:
-            local_path = url.toLocalFile()
-            if not local_path:
-                continue
-            norm_path = os.path.normcase(os.path.abspath(local_path))
-            if norm_path in queued_norms:
-                continue
-            queued_norms.add(norm_path)
+        for local_path in supported_paths:
             base_name = os.path.basename(local_path.rstrip("/\\")) or local_path
             if len(base_name) > MAX_LABEL_LEN:
                 base_name = base_name[: MAX_LABEL_LEN - 3] + "..."
+            small_flag = is_small_target(local_path)
             item = PaperItem(
                 path=local_path,
                 label=base_name,
                 y=slot_rect.top() - 12.0 - added * 16.0,
                 target_y=slot_rect.bottom() + 20.0,
+                is_small=small_flag,
+                start_ms=now_ms,
+                finish_ready_ms=now_ms + (MIN_SHRED_DURATION_MS if small_flag else 0),
             )
             self._papers.append(item)
             added += 1
 
-        if added > 0:
-            event.setDropAction(Qt.DropAction.CopyAction)
-            event.acceptProposedAction()
-            self._led_color = Theme.LED_SHREDDING
-            self._status_msg = f"正在粉碎 {len(self._papers)}"
-            self._sound.start()
-            self.update()
-        else:
-            event.ignore()
-            if not self._papers:
-                self._reset_idle()
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.acceptProposedAction()
+        self._led_color = Theme.LED_SHREDDING
+        self._status_msg = f"正在粉碎 {len(self._papers)}"
+        self._sound.start()
+        self._spawn_initial_strips_if_needed()
+        self.update()
 
     def _on_wipe_done(self, paper: PaperItem, ok: bool, msg: str) -> None:
         if self._is_closing or not self.isVisible():
             return
-        if paper in self._papers:
-            self._papers.remove(paper)
-
-        if ok:
-            if not self._mini_mode and not self._ball_mode:
-                spawn_strips_for_mode(self._strips, self._tray_rect(), self._effect_mode, count=48, success=True)
-            if not self._papers:
-                self._sound.stop()
-                self._schedule_idle_reset(status_text=msg or "已彻底粉碎", led_color=Theme.LED_IDLE)
-                if self._auto_dock_after_shred:
-                    self._auto_dock_after_shred = False
-                    self._dock_timer.start(AUTO_DOCK_DELAY_MS)
-            else:
-                self._status_msg = f"正在粉碎 {len(self._papers)}"
+        paper.delete_finished = True
+        paper.delete_ok = ok
+        paper.delete_msg = msg
+        now_ms = self._clock.elapsed()
+        if paper.is_small:
+            paper.finish_ready_ms = max(paper.finish_ready_ms, paper.start_ms + MIN_SHRED_DURATION_MS)
         else:
-            if not self._mini_mode and not self._ball_mode:
-                spawn_strips_for_mode(self._strips, self._tray_rect(), self._effect_mode, count=12, success=False)
-            if not self._papers:
-                self._sound.stop()
-                self._schedule_idle_reset(status_text=f"跳过: {msg}", led_color=Theme.LED_IDLE)
-                if self._auto_dock_after_shred:
-                    self._auto_dock_after_shred = False
-                    self._dock_timer.start(AUTO_DOCK_DELAY_MS)
-            else:
-                self._status_msg = f"正在粉碎 {len(self._papers)}"
+            paper.finish_ready_ms = now_ms
 
-        self.update()
+        if now_ms >= paper.finish_ready_ms:
+            self._finalize_paper_item(paper)
 
     def _on_tick(self) -> None:
         if self._is_closing:
             return
         dt = self._delta_sec()
+        now_ms = self._clock.elapsed()
         anim_changed = self._update_selector_animations(dt)
         needs_repaint = bool(self._papers or self._strips or anim_changed or self._ball_mode or self._hover_drop)
+
+        self._sustain_strips_during_delete(now_ms)
 
         for paper in list(self._papers):
             if not paper.shredded:
@@ -1164,6 +1238,8 @@ class ShredderWidget(QWidget):
                         QTimer.singleShot(0, self, lambda o=ok, m=msg, item=p: self._on_wipe_done(item, o, m))
 
                     future.add_done_callback(_callback)
+            elif paper.delete_finished and now_ms >= paper.finish_ready_ms:
+                self._finalize_paper_item(paper)
 
         if not self._papers:
             self._sound.stop()
@@ -1172,7 +1248,6 @@ class ShredderWidget(QWidget):
             needs_repaint = True
 
         if not needs_repaint and not self._ball_mode:
-            now_ms = self._clock.elapsed()
             if now_ms - self._last_idle_slot_repaint_ms >= IDLE_SLOT_REPAINT_INTERVAL_MS:
                 self._last_idle_slot_repaint_ms = now_ms
                 needs_repaint = True

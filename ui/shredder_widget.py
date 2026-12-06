@@ -403,7 +403,7 @@ class ShredderWidget(QWidget):
 
         if self._papers:
             prefix = "正在粉碎"
-            suffix = f"({len(self._papers)})..."
+            suffix = f"{len(self._papers)}"
             fm = QFontMetrics(font)
             prefix_w = fm.horizontalAdvance(prefix)
             suffix_w = fm.horizontalAdvance(suffix)
@@ -414,17 +414,27 @@ class ShredderWidget(QWidget):
             total_w = prefix_w + dot_slot_w + suffix_w
 
             start_x = content_rect.left() + max(0.0, (content_rect.width() - total_w) / 2.0)
-            text_visual_cy = content_rect.center().y() + (fm.descent() - fm.ascent()) * 0.15
+
+            # 推算 AlignVCenter 下实际渲染的字形紧包围盒中心
+            text_box = QRectF(start_x, content_rect.top(), prefix_w + 2.0, content_rect.height())
+            bounding = fm.boundingRect(
+                text_box.toRect(),
+                int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+                prefix,
+            )
+            tight = fm.tightBoundingRect(prefix)
+            baseline_y = bounding.y() + fm.ascent()
+            glyph_center_y = baseline_y + (tight.top() + tight.bottom()) / 2.0
 
             text_col = QColor("#5CE6CE")
             painter.setPen(text_col)
             painter.drawText(
-                QRectF(start_x, content_rect.top(), prefix_w + 2.0, content_rect.height()),
+                text_box,
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                 prefix,
             )
 
-            dot_center = QPointF(start_x + prefix_w + gap_before_dot + dot_radius, text_visual_cy)
+            dot_center = QPointF(start_x + prefix_w + gap_before_dot + dot_radius, glyph_center_y)
             pulse = 0.5 + 0.5 * math.sin(self._clock.elapsed() * 0.014)
             glow_r = dot_radius * (1.85 + 0.25 * pulse)
             glow = QRadialGradient(dot_center.x(), dot_center.y(), glow_r)
@@ -797,7 +807,7 @@ class ShredderWidget(QWidget):
             self._reset_timer.stop()
             event.acceptProposedAction()
             self._led_color = Theme.LED_SHREDDING
-            self._status_msg = f"正在粉碎 ({len(self._papers)})..."
+            self._status_msg = f"正在粉碎 {len(self._papers)}"
             self._sound.start()
             self.update()
 
@@ -815,7 +825,7 @@ class ShredderWidget(QWidget):
                 self._sound.stop()
                 self._reset_timer.stop()
             else:
-                self._status_msg = f"正在粉碎 ({len(self._papers)})..."
+                self._status_msg = f"正在粉碎 {len(self._papers)}"
         else:
             self._status_msg = f"跳过: {msg}"
             if not self._mini_mode:

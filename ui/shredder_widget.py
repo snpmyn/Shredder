@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, QSettings, Qt, QTimer
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -33,6 +33,7 @@ EFFECT_MODES: tuple[tuple[str, str, str], ...] = (
     ("vaporize", "气化", "光束气化"),
     ("reel", "卷绞", "磁带卷绞"),
 )
+VALID_EFFECT_MODES: frozenset[str] = frozenset(m for m, _, _ in EFFECT_MODES)
 
 
 @dataclass
@@ -73,12 +74,13 @@ class ShredderWidget(QWidget):
     def __init__(self, custom_wav_path: str | None = None) -> None:
         super().__init__()
         self.setWindowTitle("桌面粉碎器")
+        self._settings = QSettings("ShredderPro", "DesktopShredder")
         self._mini_mode: bool = False
         self._ball_mode: bool = False
         self._auto_dock_after_shred: bool = False
         self._dock_edge: str = "right"
         self._pending_dock_edge: str | None = None
-        self._effect_mode: str = "strips"
+        self._effect_mode: str = self._load_saved_effect_mode()
         self.setFixedSize(*Theme.FULL_SIZE)
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
@@ -143,11 +145,21 @@ class ShredderWidget(QWidget):
         self._dock_timer.setSingleShot(True)
         self._dock_timer.timeout.connect(self._dock_to_ball)
 
+    def _load_saved_effect_mode(self) -> str:
+        saved = self._settings.value("effect_mode", "strips")
+        if isinstance(saved, str) and saved in VALID_EFFECT_MODES:
+            return saved
+        return "strips"
+
+    def _save_effect_mode(self, mode: str) -> None:
+        self._settings.setValue("effect_mode", mode)
+        self._settings.sync()
+
     def set_effect_mode(self, mode: str) -> None:
-        valid_modes = {m for m, _, _ in EFFECT_MODES}
-        if mode not in valid_modes or mode == self._effect_mode:
+        if mode not in VALID_EFFECT_MODES or mode == self._effect_mode:
             return
         self._effect_mode = mode
+        self._save_effect_mode(mode)
         self._strips.clear()
         self.update()
 

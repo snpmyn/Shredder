@@ -11,8 +11,8 @@ from PySide6.QtMultimedia import QSoundEffect
 from PySide6.QtWidgets import QWidget
 
 
-def build_shred_wav_bytes(duration_sec: float = 0.85, sample_rate: int = 22050) -> bytes:
-    """用标准库合成带机械齿轮咬合与纸张撕裂感的音效 WAV"""
+def build_shred_wav_bytes(duration_sec: float = 0.72, sample_rate: int = 22050) -> bytes:
+    """合成干净的齿轮咬合与纸张碎裂音效 WAV（无尾音啸叫）"""
     num_samples = int(duration_sec * sample_rate)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
@@ -21,27 +21,42 @@ def build_shred_wav_bytes(duration_sec: float = 0.85, sample_rate: int = 22050) 
         wf.setframerate(sample_rate)
 
         frames = bytearray()
-        lp_state = 0.0
-        gear_phase = 0.0
+        lp_noise = 0.0
+        hp_noise = 0.0
+        motor_phase = 0.0
+        tooth_phase = 0.0
 
         for i in range(num_samples):
             t = i / sample_rate
-            env = min(1.0, t / 0.04) * min(1.0, (duration_sec - t) / 0.08)
-            env = max(0.0, env)
+            progress = i / max(1, num_samples - 1)
 
-            rip_mod = 0.45 + 0.55 * abs(
-                math.sin(2 * math.pi * 27.0 * t + 0.6 * math.sin(2 * math.pi * 7.0 * t))
+            # 起音快、收尾平滑衰减，避免尾部突兀发尖
+            attack = min(1.0, t / 0.025)
+            release = ((1.0 - progress) / 0.16) ** 1.6 if progress > 0.84 else 1.0
+            env = max(0.0, min(1.0, attack * release))
+
+            # 纸张撕裂颗粒感（带节奏的碎裂脉冲）
+            rip_envelope = 0.35 + 0.65 * (
+                    abs(math.sin(2.0 * math.pi * 20.0 * t)) ** 0.7
             )
             white = random.uniform(-1.0, 1.0)
+            lp_noise = 0.78 * lp_noise + 0.22 * white
+            band_paper = (white - lp_noise) * rip_envelope
 
-            lp_state = 0.72 * lp_state + 0.28 * white
-            crisp_noise = (white - lp_state) * rip_mod
+            # 轻微高频沙沙声，做平滑高通滤除极低频浑浊
+            hp_noise = 0.88 * hp_noise + 0.12 * band_paper
+            crisp_shred = band_paper - hp_noise
 
-            gear_freq = 92.0 + 14.0 * math.sin(2 * math.pi * 6.5 * t)
-            gear_phase += 2 * math.pi * gear_freq / sample_rate
-            gear_hum = 0.24 * math.sin(gear_phase) + 0.10 * math.sin(3 * gear_phase)
+            # 稍慢的稳定马达底噪 + 规则齿轮齿频
+            motor_freq = 62.0
+            motor_phase += 2.0 * math.pi * motor_freq / sample_rate
+            motor_hum = 0.22 * math.sin(motor_phase) + 0.08 * math.sin(2.0 * motor_phase)
 
-            sample = (0.68 * crisp_noise + gear_hum) * env * 0.75
+            tooth_freq = 265.0
+            tooth_phase += 2.0 * math.pi * tooth_freq / sample_rate
+            tooth_click = 0.09 * math.sin(tooth_phase) * (0.5 + 0.5 * math.sin(2.0 * math.pi * 15.0 * t))
+
+            sample = (0.58 * crisp_shred + motor_hum + tooth_click) * env * 0.72
             sample = max(-1.0, min(1.0, sample))
             frames.extend(struct.pack("<h", int(sample * 32767)))
 
@@ -58,7 +73,7 @@ class ShredSoundPlayer:
             wav_source_path = custom_wav_path
         else:
             tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-            tmp.write(build_shred_wav_bytes(duration_sec=0.85))
+            tmp.write(build_shred_wav_bytes(duration_sec=0.72))
             tmp.flush()
             tmp.close()
             temp_file_path = tmp.name
@@ -68,7 +83,7 @@ class ShredSoundPlayer:
         self._effect = QSoundEffect(parent)
         self._effect.setSource(QUrl.fromLocalFile(wav_source_path))
         self._effect.setLoopCount(-1)
-        self._effect.setVolume(0.85)
+        self._effect.setVolume(0.75)
 
     def start(self) -> None:
         if not self._effect.isPlaying():
@@ -79,7 +94,10 @@ class ShredSoundPlayer:
             self._effect.stop()
 
     def cleanup(self) -> None:
-        self.stop()
+        try:
+            self.stop()
+        except RuntimeError:
+            pass
         if self._temp_path:
             try:
                 if os.path.exists(self._temp_path):
@@ -88,9 +106,3 @@ class ShredSoundPlayer:
                 pass
             finally:
                 self._temp_path = None
-
-    def __del__(self) -> None:
-        try:
-            self.cleanup()
-        except (OSError, RuntimeError):
-            pass

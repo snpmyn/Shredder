@@ -402,7 +402,6 @@ class ShredderWidget(QWidget):
             gap = 8.0
 
         center_y = btn_top + btn_size / 2.0
-        # 小点左边缘到 panel.left() 的距离与叉号右边缘到 panel.right() 的距离保持一致（均为 edge_pad）
         led_center = QPointF(panel.left() + edge_pad + led_r, center_y)
 
         close_rect = QRectF(
@@ -985,7 +984,6 @@ class ShredderWidget(QWidget):
                 if self._hit_test_button(pos) == released_btn:
                     if released_btn == "close":
                         self.close()
-                        QApplication.quit()
                         return
                     if released_btn == "mode":
                         self.toggle_mode()
@@ -1064,11 +1062,16 @@ class ShredderWidget(QWidget):
             self._expand_from_ball()
 
         slot_rect = self._slot_rect()
+        queued_norms = {os.path.normcase(os.path.abspath(p.path)) for p in self._papers}
         added = 0
         for url in urls:
             local_path = url.toLocalFile()
             if not local_path:
                 continue
+            norm_path = os.path.normcase(os.path.abspath(local_path))
+            if norm_path in queued_norms:
+                continue
+            queued_norms.add(norm_path)
             base_name = os.path.basename(local_path.rstrip("/\\")) or local_path
             if len(base_name) > MAX_LABEL_LEN:
                 base_name = base_name[: MAX_LABEL_LEN - 3] + "..."

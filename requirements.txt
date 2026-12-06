@@ -1,9 +1,1 @@
 PySide6
-psutil
-pillow
-django-qrcode
-pywin32>=306
-rapidocr
-onnxruntime
-numpy
-rapidocr-onnxruntime

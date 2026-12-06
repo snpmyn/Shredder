@@ -693,19 +693,7 @@ class ShredderWidget(QWidget):
         painter.setPen(QColor("#E5DCF5"))
         painter.drawText(content_rect, Qt.AlignmentFlag.AlignCenter, self._status_msg)
 
-    @staticmethod
-    def _draw_outer_shadow(painter: QPainter, body_rect: QRectF, radius: float) -> None:
-        for step, alpha in ((12, 16), (7, 28), (3, 48)):
-            shadow_rect = body_rect.adjusted(-step * 0.3, step * 0.45, step * 0.3, step * 0.85)
-            shadow_path = QPainterPath()
-            shadow_path.addRoundedRect(shadow_rect, radius + step * 0.2, radius + step * 0.2)
-            col = QColor("#090414")
-            col.setAlpha(alpha)
-            painter.fillPath(shadow_path, col)
-
     def _draw_modern_shell(self, painter: QPainter, shell: QRectF, radius: float) -> QPainterPath:
-        self._draw_outer_shadow(painter, shell, radius)
-
         frame_grad = QLinearGradient(shell.left(), shell.top(), shell.right(), shell.bottom())
         frame_grad.setColorAt(0.0, Theme.FRAME_TOP)
         frame_grad.setColorAt(0.35, Theme.FRAME_UPPER_MID)

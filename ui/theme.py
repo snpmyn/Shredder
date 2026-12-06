@@ -5,6 +5,8 @@ class Theme:
     # 窗口尺寸与模式
     FULL_SIZE = (340, 412)
     MINI_SIZE = (136, 124)
+    BALL_SIZE = (64, 64)
+    EDGE_SNAP_MARGIN = 6
 
     # 统一外壳圆角与边框宽度
     SHELL_RADIUS = 22.0

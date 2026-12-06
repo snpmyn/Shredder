@@ -1,11 +1,9 @@
 import math
 import os
-import random
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, QSettings, Qt, QTimer
+from PySide6.QtCore import QElapsedTimer, QPoint, QPointF, QRectF, QSettings, Qt, QTimer
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -25,6 +23,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from core.sound import ShredSoundPlayer
 from core.wiper import secure_delete_target
+from ui.particles import ConfettiStrip, PaperItem, draw_strips, spawn_strips_for_mode, step_strips
 from ui.theme import Theme
 
 EFFECT_MODES: tuple[tuple[str, str, str], ...] = (
@@ -37,35 +36,13 @@ VALID_EFFECT_MODES: frozenset[str] = frozenset(m for m, _, _ in EFFECT_MODES)
 UPPER_BOX_RADIUS: float = 8.0
 TRAY_BOX_RADIUS: float = 10.0
 
-
-@dataclass
-class PaperItem:
-    path: str
-    label: str
-    y: float
-    target_y: float
-    width: float = 212.0
-    height: float = 42.0
-    shredded: bool = False
-    submitted: bool = False
-    jitter_x: float = 0.0
-
-
-@dataclass
-class ConfettiStrip:
-    x: float
-    y: float
-    vx: float
-    vy: float
-    w: float
-    h: float
-    angle: float
-    v_angle: float
-    color: QColor
-    shade_color: QColor
-    phase: float
-    kind: str = "strips"
-    alpha: float = 255.0
+TICK_INTERVAL_MS: int = 16
+DRAG_MOVE_THRESHOLD_PX: int = 4
+WINDOW_SNAP_THRESHOLD_PX: int = 24
+BALL_SNAP_THRESHOLD_PX: int = 22
+MAX_LABEL_LEN: int = 22
+RESET_STATUS_DELAY_MS: int = 1300
+AUTO_DOCK_DELAY_MS: int = 600
 
 
 def _panel_gap() -> float:
@@ -83,6 +60,7 @@ class ShredderWidget(QWidget):
         self._dock_edge: str = "right"
         self._pending_dock_edge: str | None = None
         self._effect_mode: str = self._load_saved_effect_mode()
+        self._is_closing: bool = False
         self.setFixedSize(*Theme.FULL_SIZE)
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
@@ -109,9 +87,7 @@ class ShredderWidget(QWidget):
         # 粉碎模式长条框平滑过渡状态
         self._selector_thumb_x: float | None = None
         self._selector_thumb_w: float | None = None
-        self._mode_hover_anim: dict[str, float | int] = dict[str, float | int](
-            (m, 0.0) for m, _, _ in EFFECT_MODES
-        )
+        self._mode_hover_anim: dict[str, float] = {m: 0.0 for m, _, _ in EFFECT_MODES}
 
         self._clock = QElapsedTimer()
         self._clock.start()
@@ -123,6 +99,7 @@ class ShredderWidget(QWidget):
         for rel in (
                 "main.py",
                 "ui/shredder_widget.py",
+                "ui/particles.py",
                 "ui/theme.py",
                 "core/sound.py",
                 "core/wiper.py",
@@ -135,7 +112,7 @@ class ShredderWidget(QWidget):
         self._sound = ShredSoundPlayer(self, custom_wav_path=custom_wav_path)
 
         self._timer = QTimer(self)
-        self._timer.setInterval(16)
+        self._timer.setInterval(TICK_INTERVAL_MS)
         self._timer.timeout.connect(self._on_tick)
         self._timer.start()
 
@@ -170,21 +147,32 @@ class ShredderWidget(QWidget):
         dt_ms = now - self._last_tick_ms
         self._last_tick_ms = now
         if dt_ms <= 0:
-            return 0.016
+            return TICK_INTERVAL_MS / 1000.0
         return min(0.05, dt_ms / 1000.0)
 
     def _reset_idle(self) -> None:
-        if not self._papers:
+        if not self._papers and not self._is_closing:
             self._led_color = Theme.LED_IDLE
             self._status_msg = "拖入文件或文件夹彻底粉碎"
             self.update()
 
-    def _current_screen_avail_rect(self):
-        screen = (
-                self.screen()
-                or QApplication.screenAt(self.geometry().center())
-                or QApplication.primaryScreen()
-        )
+    def _schedule_idle_reset(self, status_text: str | None = None, led_color: QColor | None = None) -> None:
+        if status_text is not None:
+            self._status_msg = status_text
+        if led_color is not None:
+            self._led_color = led_color
+        self._reset_timer.start(RESET_STATUS_DELAY_MS)
+
+    def _current_screen_avail_rect(self, anchor_global: QPoint | None = None):
+        screen = None
+        if anchor_global is not None:
+            screen = QApplication.screenAt(anchor_global)
+        if screen is None:
+            screen = (
+                    self.screen()
+                    or QApplication.screenAt(self.geometry().center())
+                    or QApplication.primaryScreen()
+            )
         return screen.availableGeometry()
 
     def center_on_screen(self) -> None:
@@ -193,9 +181,9 @@ class ShredderWidget(QWidget):
         y = int(avail.top() + (avail.height() - self.height()) / 2.0)
         self.move(x, y)
 
-    def _nearest_edge(self) -> str:
-        avail = self._current_screen_avail_rect()
-        c = self.geometry().center()
+    def _nearest_edge(self, anchor_global: QPoint | None = None) -> str:
+        avail = self._current_screen_avail_rect(anchor_global)
+        c = anchor_global or self.geometry().center()
         dists = {
             "left": abs(c.x() - avail.left()),
             "right": abs(avail.right() - c.x()),
@@ -206,7 +194,7 @@ class ShredderWidget(QWidget):
 
     def _detect_drag_dock_edge(self, desired_x: int, desired_y: int, global_pos: QPointF) -> str | None:
         """检测拖动完整机身时是否触达或越过屏幕边缘，返回吸附方向"""
-        avail = self._current_screen_avail_rect()
+        avail = self._current_screen_avail_rect(global_pos.toPoint())
         w, h = self.width(), self.height()
         push_threshold = 18
         cursor_threshold = 10
@@ -226,11 +214,11 @@ class ShredderWidget(QWidget):
         candidates.sort(key=lambda item: item[0], reverse=True)
         return candidates[0][1]
 
-    def _snap_ball_to_edge(self, edge: str | None = None) -> None:
-        avail = self._current_screen_avail_rect()
+    def _snap_ball_to_edge(self, edge: str | None = None, anchor_global: QPoint | None = None) -> None:
+        avail = self._current_screen_avail_rect(anchor_global)
         margin = Theme.EDGE_SNAP_MARGIN
         w, h = self.width(), self.height()
-        target = edge or self._nearest_edge()
+        target = edge or self._nearest_edge(anchor_global)
         self._dock_edge = target
 
         x, y = self.x(), self.y()
@@ -248,8 +236,14 @@ class ShredderWidget(QWidget):
             y = avail.bottom() - h - margin
         self.move(int(x), int(y))
 
-    def _snap_window_to_edge(self, desired_x: int, desired_y: int, threshold: int = 22) -> tuple[int, int]:
-        avail = self._current_screen_avail_rect()
+    def _snap_window_to_edge(
+            self,
+            desired_x: int,
+            desired_y: int,
+            threshold: int = BALL_SNAP_THRESHOLD_PX,
+            anchor_global: QPoint | None = None,
+    ) -> tuple[int, int]:
+        avail = self._current_screen_avail_rect(anchor_global)
         margin = Theme.EDGE_SNAP_MARGIN
         w, h = self.width(), self.height()
 
@@ -273,12 +267,12 @@ class ShredderWidget(QWidget):
 
         return int(x), int(y)
 
-    def _clamp_full_to_screen(self) -> None:
-        x, y = self._snap_window_to_edge(self.x(), self.y(), threshold=0)
+    def _clamp_full_to_screen(self, anchor_global: QPoint | None = None) -> None:
+        x, y = self._snap_window_to_edge(self.x(), self.y(), threshold=0, anchor_global=anchor_global)
         self.move(x, y)
 
-    def _dock_to_ball(self, edge: str | None = None) -> None:
-        if self._papers:
+    def _dock_to_ball(self, edge: str | None = None, anchor_global: QPoint | None = None) -> None:
+        if self._papers or self._is_closing:
             return
         self._dock_timer.stop()
         target_edge = edge or self._dock_edge
@@ -300,7 +294,7 @@ class ShredderWidget(QWidget):
             int(old_center.x() - self.width() / 2.0),
             int(old_center.y() - self.height() / 2.0),
         )
-        self._snap_ball_to_edge(target_edge)
+        self._snap_ball_to_edge(target_edge, anchor_global=anchor_global)
         self.update()
 
     def _expand_from_ball(self) -> None:
@@ -321,7 +315,7 @@ class ShredderWidget(QWidget):
 
         desired_x = int(ball_center.x() - self.width() / 2.0)
         desired_y = int(ball_center.y() - self.height() / 2.0)
-        x, y = self._snap_window_to_edge(desired_x, desired_y, threshold=0)
+        x, y = self._snap_window_to_edge(desired_x, desired_y, threshold=0, anchor_global=ball_center)
         self.move(x, y)
         self.update()
 
@@ -774,9 +768,9 @@ class ShredderWidget(QWidget):
 
         label_map = {mode_id: short_label for mode_id, short_label, _ in EFFECT_MODES}
         for mode_id, rect in selector_items:
-            active = (self._effect_mode == mode_id)
-            hovered = (self._hover_effect_mode == mode_id)
-            pressed = (self._pressed_effect_mode == mode_id)
+            active = self._effect_mode == mode_id
+            hovered = self._hover_effect_mode == mode_id
+            pressed = self._pressed_effect_mode == mode_id
             hover_factor = self._mode_hover_anim.get(mode_id, 0.0)
 
             r = QRectF(rect)
@@ -827,15 +821,27 @@ class ShredderWidget(QWidget):
             effect_menu.addAction(act)
 
         quit_act = QAction("退出", self)
-        quit_act.triggered.connect(self._quit_app)
+        quit_act.triggered.connect(self.close)
         menu.addAction(quit_act)
 
         menu.exec(event.globalPos())
 
-    def _quit_app(self) -> None:
+    def _cleanup_resources(self) -> None:
+        if self._is_closing:
+            return
+        self._is_closing = True
+        self._timer.stop()
+        self._reset_timer.stop()
+        self._dock_timer.stop()
         self._sound.cleanup()
-        self._executor.shutdown(wait=False)
-        QApplication.quit()
+        try:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+        except TypeError:
+            self._executor.shutdown(wait=False)
+
+    def closeEvent(self, event) -> None:
+        self._cleanup_resources()
+        super().closeEvent(event)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self._ball_mode:
@@ -890,17 +896,24 @@ class ShredderWidget(QWidget):
             self._update_cursor()
 
         if self._drag_pos is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            if self._press_pos is not None and (pos - self._press_pos).manhattanLength() > 4:
+            if self._press_pos is not None and (pos - self._press_pos).manhattanLength() > DRAG_MOVE_THRESHOLD_PX:
                 self._moved_during_drag = True
-            target_pt = (event.globalPosition() - self._drag_pos).toPoint()
+            global_pos = event.globalPosition()
+            anchor_pt = global_pos.toPoint()
+            target_pt = (global_pos - self._drag_pos).toPoint()
             if not self._ball_mode:
-                sx, sy = self._snap_window_to_edge(target_pt.x(), target_pt.y(), threshold=24)
+                sx, sy = self._snap_window_to_edge(
+                    target_pt.x(),
+                    target_pt.y(),
+                    threshold=WINDOW_SNAP_THRESHOLD_PX,
+                    anchor_global=anchor_pt,
+                )
                 self.move(sx, sy)
                 if self._moved_during_drag and not self._papers:
                     new_pending = self._detect_drag_dock_edge(
                         target_pt.x(),
                         target_pt.y(),
-                        event.globalPosition(),
+                        global_pos,
                     )
                     if new_pending != self._pending_dock_edge:
                         self._pending_dock_edge = new_pending
@@ -912,6 +925,7 @@ class ShredderWidget(QWidget):
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             pos = event.position()
+            anchor_pt = event.globalPosition().toPoint()
             released_btn = self._pressed_btn
             released_mode = self._pressed_effect_mode
             self._pressed_btn = None
@@ -920,7 +934,8 @@ class ShredderWidget(QWidget):
             if released_btn is not None:
                 if self._hit_test_button(pos) == released_btn:
                     if released_btn == "close":
-                        self._quit_app()
+                        self.close()
+                        QApplication.quit()
                         return
                     if released_btn == "mode":
                         self.toggle_mode()
@@ -934,15 +949,15 @@ class ShredderWidget(QWidget):
 
             if self._moved_during_drag:
                 if self._ball_mode:
-                    self._snap_ball_to_edge()
+                    self._snap_ball_to_edge(anchor_global=anchor_pt)
                 elif self._pending_dock_edge is not None and not self._papers:
                     dock_edge = self._pending_dock_edge
                     self._pending_dock_edge = None
                     self._auto_dock_after_shred = False
-                    self._dock_to_ball(dock_edge)
+                    self._dock_to_ball(dock_edge, anchor_global=anchor_pt)
                 else:
                     self._pending_dock_edge = None
-                    self._clamp_full_to_screen()
+                    self._clamp_full_to_screen(anchor_global=anchor_pt)
             elif self._pending_dock_edge is not None:
                 self._pending_dock_edge = None
                 self.update()
@@ -969,6 +984,7 @@ class ShredderWidget(QWidget):
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():
             self._dock_timer.stop()
+            self._reset_timer.stop()
             event.acceptProposedAction()
             self._hover_drop = True
             self._led_color = Theme.LED_HOVER
@@ -988,6 +1004,7 @@ class ShredderWidget(QWidget):
 
         urls = list(event.mimeData().urls())
         self._dock_timer.stop()
+        self._reset_timer.stop()
         if self._ball_mode:
             self._auto_dock_after_shred = True
             self._expand_from_ball()
@@ -999,8 +1016,8 @@ class ShredderWidget(QWidget):
             if not local_path:
                 continue
             base_name = os.path.basename(local_path.rstrip("/\\")) or local_path
-            if len(base_name) > 22:
-                base_name = base_name[:19] + "..."
+            if len(base_name) > MAX_LABEL_LEN:
+                base_name = base_name[: MAX_LABEL_LEN - 3] + "..."
             item = PaperItem(
                 path=local_path,
                 label=base_name,
@@ -1011,7 +1028,6 @@ class ShredderWidget(QWidget):
             added += 1
 
         if added > 0:
-            self._reset_timer.stop()
             event.acceptProposedAction()
             self._led_color = Theme.LED_SHREDDING
             self._status_msg = f"正在粉碎 {len(self._papers)}"
@@ -1019,37 +1035,39 @@ class ShredderWidget(QWidget):
             self.update()
 
     def _on_wipe_done(self, paper: PaperItem, ok: bool, msg: str) -> None:
-        if not self.isVisible():
+        if self._is_closing or not self.isVisible():
             return
         if paper in self._papers:
             self._papers.remove(paper)
+
         if ok:
             if not self._mini_mode and not self._ball_mode:
-                self._spawn_strips(count=48, success=True)
+                spawn_strips_for_mode(self._strips, self._tray_rect(), self._effect_mode, count=48, success=True)
             if not self._papers:
-                self._status_msg = "拖入文件或文件夹彻底粉碎"
-                self._led_color = Theme.LED_IDLE
                 self._sound.stop()
-                self._reset_timer.stop()
+                self._schedule_idle_reset(status_text=msg or "已彻底粉碎", led_color=Theme.LED_IDLE)
                 if self._auto_dock_after_shred:
                     self._auto_dock_after_shred = False
-                    self._dock_timer.start(600)
+                    self._dock_timer.start(AUTO_DOCK_DELAY_MS)
             else:
                 self._status_msg = f"正在粉碎 {len(self._papers)}"
         else:
-            self._status_msg = f"跳过: {msg}"
             if not self._mini_mode and not self._ball_mode:
-                self._spawn_strips(count=12, success=False)
+                spawn_strips_for_mode(self._strips, self._tray_rect(), self._effect_mode, count=12, success=False)
             if not self._papers:
                 self._sound.stop()
-                self._reset_timer.stop()
-                self._led_color = Theme.LED_IDLE
+                self._schedule_idle_reset(status_text=f"跳过: {msg}", led_color=Theme.LED_IDLE)
                 if self._auto_dock_after_shred:
                     self._auto_dock_after_shred = False
-                    self._dock_timer.start(600)
+                    self._dock_timer.start(AUTO_DOCK_DELAY_MS)
+            else:
+                self._status_msg = f"正在粉碎 {len(self._papers)}"
+
         self.update()
 
     def _on_tick(self) -> None:
+        if self._is_closing:
+            return
         dt = self._delta_sec()
         anim_changed = self._update_selector_animations(dt)
         needs_repaint = bool(self._papers or self._strips or anim_changed or self._ball_mode)
@@ -1075,6 +1093,8 @@ class ShredderWidget(QWidget):
                     )
 
                     def _callback(fut, p=paper):
+                        if self._is_closing:
+                            return
                         try:
                             ok, msg = fut.result()
                         except Exception as exc:
@@ -1086,152 +1106,11 @@ class ShredderWidget(QWidget):
         if not self._papers:
             self._sound.stop()
 
-        tray = self._tray_rect()
-        tray_bottom_y = tray.bottom() - 4.0
-        tray_left = tray.left() + 10.0
-        tray_right = tray.right() - 10.0
-
-        for strip in list(self._strips):
-            if strip.kind == "vaporize":
-                strip.phase += 7.5 * dt
-                strip.x += (strip.vx * 55.0 + math.sin(strip.phase) * 28.0 * dt) * dt
-                strip.x = max(tray_left + 4.0, min(tray_right - 4.0, strip.x))
-                strip.y += strip.vy * dt
-                strip.alpha -= 110.0 * dt
-                needs_repaint = True
-                if strip.alpha <= 0 or strip.y >= tray_bottom_y:
-                    self._strips.remove(strip)
-                continue
-
-            sway_amp = 48.0 if strip.kind == "reel" else (22.0 if strip.kind == "confetti" else 34.0)
-            drift_speed = 92.0 if strip.kind == "reel" else (125.0 if strip.kind == "confetti" else 108.0)
-            strip.phase += (10.0 if strip.kind == "reel" else 8.2) * dt
-            sway = math.sin(strip.phase) * sway_amp * dt
-            strip.x += (strip.vx * 45.0 + sway) * dt
-            strip.x = max(tray_left + 4.0, min(tray_right - 4.0, strip.x))
-            strip.y += (strip.vy * 22.0 + drift_speed) * dt
-            strip.angle += strip.v_angle * 45.0 * dt
-            strip.alpha -= 78.0 * dt
+        if step_strips(self._strips, self._tray_rect(), dt):
             needs_repaint = True
-
-            if strip.alpha <= 0 or strip.y >= tray_bottom_y:
-                self._strips.remove(strip)
 
         if needs_repaint:
             self.update()
-
-    def _spawn_strips(self, count: int, success: bool) -> None:
-        tray = self._tray_rect()
-        tray_left = tray.left() + 10.0
-        tray_right = tray.right() - 10.0
-        tray_top_y = tray.top() + 10.0
-        tray_span_y = max(40.0, tray.height() * 0.65)
-        mode = self._effect_mode
-
-        if mode == "confetti":
-            actual_count = count * 2
-            palette = Theme.SUCCESS_STRIPS if success else Theme.WARN_STRIPS
-            for _ in range(actual_count):
-                base_col = random.choice(palette)
-                self._strips.append(
-                    ConfettiStrip(
-                        x=random.uniform(tray_left + 6.0, tray_right - 6.0),
-                        y=tray_top_y + random.uniform(0.0, tray_span_y),
-                        vx=random.uniform(-2.4, 2.4),
-                        vy=random.uniform(0.8, 2.4),
-                        w=random.uniform(3.4, 5.2),
-                        h=random.uniform(3.4, 5.5),
-                        angle=random.uniform(-45, 45),
-                        v_angle=random.uniform(-8.0, 8.0),
-                        color=base_col,
-                        shade_color=base_col.darker(130),
-                        phase=random.uniform(0.0, math.tau),
-                        kind="confetti",
-                        alpha=255.0,
-                    )
-                )
-            return
-
-        if mode == "vaporize":
-            actual_count = count + 14
-            glow_palette = (
-                [QColor("#F7C948"), QColor("#F25292"), QColor("#34D9BE")]
-                if success
-                else Theme.WARN_STRIPS
-            )
-            for _ in range(actual_count):
-                base_col = random.choice(glow_palette)
-                self._strips.append(
-                    ConfettiStrip(
-                        x=random.uniform(tray_left + 8.0, tray_right - 8.0),
-                        y=tray_top_y + random.uniform(2.0, tray_span_y + 16.0),
-                        vx=random.uniform(-2.0, 2.0),
-                        vy=random.uniform(68.0, 118.0),
-                        w=random.uniform(3.2, 5.8),
-                        h=random.uniform(3.2, 5.8),
-                        angle=0.0,
-                        v_angle=0.0,
-                        color=base_col,
-                        shade_color=base_col,
-                        phase=random.uniform(0.0, math.tau),
-                        kind="vaporize",
-                        alpha=245.0,
-                    )
-                )
-            return
-
-        if mode == "reel":
-            palette = (
-                [
-                    QColor("#F25292"),
-                    QColor("#38A3E8"),
-                    QColor("#F7C948"),
-                    QColor("#B37FEB"),
-                ]
-                if success
-                else Theme.WARN_STRIPS
-            )
-            for _ in range(count):
-                base_col = random.choice(palette)
-                self._strips.append(
-                    ConfettiStrip(
-                        x=random.uniform(tray_left + 6.0, tray_right - 6.0),
-                        y=tray_top_y + random.uniform(0.0, tray_span_y),
-                        vx=random.uniform(-2.0, 2.0),
-                        vy=random.uniform(0.7, 2.0),
-                        w=random.uniform(3.4, 5.4),
-                        h=random.uniform(15.0, 24.0),
-                        angle=random.uniform(-35, 35),
-                        v_angle=random.uniform(-7.0, 7.0),
-                        color=base_col,
-                        shade_color=base_col.darker(130),
-                        phase=random.uniform(0.0, math.tau),
-                        kind="reel",
-                        alpha=255.0,
-                    )
-                )
-            return
-
-        palette = Theme.SUCCESS_STRIPS if success else Theme.WARN_STRIPS
-        for _ in range(count):
-            base_col = random.choice(palette)
-            self._strips.append(
-                ConfettiStrip(
-                    x=random.uniform(tray_left + 6.0, tray_right - 6.0),
-                    y=tray_top_y + random.uniform(0.0, tray_span_y),
-                    vx=random.uniform(-1.8, 1.8),
-                    vy=random.uniform(0.8, 2.2),
-                    w=random.uniform(4.4, 7.4),
-                    h=random.uniform(11.0, 19.0),
-                    angle=random.uniform(-26, 26),
-                    v_angle=random.uniform(-5.5, 5.5),
-                    color=base_col,
-                    shade_color=base_col.darker(125),
-                    phase=random.uniform(0.0, math.tau),
-                    kind="strips",
-                    alpha=255.0,
-                )
-            )
 
     def _paint_edge_ball(self, painter: QPainter) -> None:
         w, h = float(self.width()), float(self.height())
@@ -1275,57 +1154,12 @@ class ShredderWidget(QWidget):
                 dy = math.sin(self._clock.elapsed() * 0.02 + i) * 2.2
                 painter.fillRect(QRectF(cx + dx - 1.7, cy - 6.0 + dy, 3.4, 12.0), cols[i])
 
-    def _paint_mini_widget(self, painter: QPainter) -> None:
-        w, h = float(self.width()), float(self.height())
-        shell = self._shell_rect()
-        self._draw_modern_shell(painter, shell, Theme.SHELL_RADIUS)
-
-        led_center, mode_btn, close_btn = self._header_geometry()
-        self._draw_top_led(painter, led_center, radius=3.5)
-        self._draw_top_button_base(
-            painter,
-            mode_btn,
-            is_close=False,
-            hovered=(self._hover_btn == "mode"),
-            pressed=(self._pressed_btn == "mode"),
-        )
-        self._draw_mode_icon(painter, mode_btn, pressed=(self._pressed_btn == "mode"))
-        self._draw_top_button_base(
-            painter,
-            close_btn,
-            is_close=True,
-            hovered=(self._hover_btn == "close"),
-            pressed=(self._pressed_btn == "close"),
-        )
-        self._draw_close_icon(painter, close_btn, pressed=(self._pressed_btn == "close"))
-
-        cx = w / 2.0
-        slot = QRectF(cx - 34, 46, 68, 9)
-        painter.setBrush(Theme.SLOT_HOVER_BOTTOM if self._hover_drop else QColor("#120824"))
-        painter.setPen(QPen(Theme.SLOT_HOVER_BOTTOM if self._hover_drop else Theme.SLOT_LIP, 1.1))
-        painter.drawRoundedRect(slot, 3.5, 3.5)
-
-        mini_strip_colors = [QColor("#F25292"), QColor("#F7C948"), QColor("#34D9BE")]
-        for idx, dx in enumerate((-18.0, 0.0, 18.0)):
-            offset_y = 3.0 if self._papers else 0.0
-            strip_rect = QRectF(cx + dx - 3.5, 60 + offset_y + (idx % 2) * 2, 7, 16)
-            col = Theme.LED_SHREDDING if self._papers else mini_strip_colors[idx % len(mini_strip_colors)]
-            painter.fillRect(strip_rect, col)
-
-        painter.setFont(QFont("Microsoft YaHei", 7, QFont.Weight.Medium))
-        painter.setPen(QColor("#F3D98B"))
-        painter.drawText(QRectF(16, 86, w - 32, 16), Qt.AlignmentFlag.AlignCenter, "拖入粉碎")
-
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         if self._ball_mode:
             self._paint_edge_ball(painter)
-            return
-
-        if self._mini_mode:
-            self._paint_mini_widget(painter)
             return
 
         w = float(self.width())
@@ -1408,18 +1242,54 @@ class ShredderWidget(QWidget):
         painter.save()
         painter.setClipPath(slot_path)
         roller_y = slot_rect.center().y() + 3.0
-        roller_grad = QLinearGradient(0, roller_y - 3.5, 0, roller_y + 3.5)
+        roller_h = 6.0
+        roller_rect = QRectF(
+            slot_rect.left() + 8.0,
+            roller_y - roller_h / 2.0,
+            slot_rect.width() - 16.0,
+            roller_h,
+        )
+        roller_grad = QLinearGradient(0, roller_rect.top(), 0, roller_rect.bottom())
         roller_grad.setColorAt(0.0, Theme.ROLLER_LIGHT)
         roller_grad.setColorAt(0.5, Theme.ROLLER_DARK)
         roller_grad.setColorAt(1.0, QColor("#120824"))
-        painter.fillRect(QRectF(slot_rect.left() + 8, roller_y - 3.0, slot_rect.width() - 16, 6.0), roller_grad)
+        roller_path = QPainterPath()
+        roller_path.addRoundedRect(roller_rect, roller_h / 2.0, roller_h / 2.0)
+        painter.fillPath(roller_path, roller_grad)
 
-        tooth_pen = QPen(Theme.BLADE_TOOTH, 1.0)
-        tooth_pen.setColor(QColor(242, 201, 76, 140 if self._papers or self._hover_drop else 75))
+        active_teeth = bool(self._papers or self._hover_drop)
+        pulse = 0.5 + 0.5 * math.sin(self._clock.elapsed() * 0.018)
+
+        if active_teeth:
+            glow_rect = QRectF(
+                slot_rect.left() + 10.0,
+                slot_rect.bottom() - 8.5,
+                slot_rect.width() - 20.0,
+                8.0,
+            )
+            tooth_glow = QColor(Theme.BLADE_TOOTH)
+            tooth_glow.setAlpha(int(36 + 24 * pulse))
+            painter.fillRect(glow_rect, tooth_glow)
+
+        tooth_col = QColor(Theme.BLADE_TOOTH.lighter(115) if active_teeth else Theme.BLADE_TOOTH)
+        if active_teeth:
+            tooth_col.setAlpha(int(225 + 30 * pulse))
+        else:
+            tooth_col.setAlpha(95)
+
+        tooth_pen = QPen(
+            tooth_col,
+            1.85 if active_teeth else 1.2,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+        )
         painter.setPen(tooth_pen)
         tx = slot_rect.left() + 14.0
         while tx < slot_rect.right() - 14.0:
-            painter.drawLine(QPointF(tx, slot_rect.bottom() - 5.5), QPointF(tx + 2.2, slot_rect.bottom() - 1.5))
+            painter.drawLine(
+                QPointF(tx, slot_rect.bottom() - 6.0),
+                QPointF(tx + 2.4, slot_rect.bottom() - 1.5),
+            )
             tx += 8.0
         painter.restore()
 
@@ -1500,41 +1370,4 @@ class ShredderWidget(QWidget):
         painter.setPen(QPen(Theme.TRAY_BORDER, 1.3))
         painter.drawPath(tray_path)
 
-        painter.save()
-        painter.setClipRect(tray_rect.adjusted(4, 2, -4, -4))
-        for strip in self._strips:
-            painter.save()
-            painter.translate(strip.x, strip.y)
-            painter.rotate(strip.angle)
-            alpha_val = max(0, min(255, int(strip.alpha)))
-            lit_col = QColor(strip.color)
-            lit_col.setAlpha(alpha_val)
-            dark_col = QColor(strip.shade_color)
-            dark_col.setAlpha(alpha_val)
-
-            if strip.kind == "vaporize":
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(lit_col)
-                painter.drawEllipse(QPointF(0.0, 0.0), strip.w * 0.6, strip.h * 0.6)
-            elif strip.kind == "confetti":
-                half_w = strip.w / 2.0
-                half_h = strip.h / 2.0
-                painter.fillRect(QRectF(-half_w, -half_h, strip.w, strip.h), lit_col)
-                painter.setPen(QPen(dark_col, 0.7))
-                painter.drawRect(QRectF(-half_w, -half_h, strip.w, strip.h))
-            elif strip.kind == "reel":
-                half_w = strip.w / 2.0
-                half_h = strip.h / 2.0
-                wave = QPainterPath()
-                wave.moveTo(-half_w * 0.5, -half_h)
-                wave.cubicTo(half_w * 1.4, -half_h * 0.35, -half_w * 1.4, half_h * 0.35, half_w * 0.5, half_h)
-                painter.setPen(QPen(lit_col, max(1.6, strip.w * 0.55), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawPath(wave)
-            else:
-                half_w = strip.w / 2.0
-                half_h = strip.h / 2.0
-                painter.fillRect(QRectF(-half_w, -half_h, half_w, strip.h), lit_col)
-                painter.fillRect(QRectF(0.0, -half_h, half_w, strip.h), dark_col)
-            painter.restore()
-        painter.restore()
+        draw_strips(painter, self._strips, tray_rect)

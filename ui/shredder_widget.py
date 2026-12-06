@@ -459,11 +459,12 @@ class ShredderWidget(QWidget):
 
     def _mode_selector_rects(self) -> list[tuple[str, QRectF]]:
         bar = self._selector_bar_rect()
-        pad = 4.0
-        gap = 5.0
+        pad = 6.0
+        gap = pad
         count = len(EFFECT_MODES)
+        # 最左与最右选项贴合左右内边距 pad，选项之间间距与内边距一致（均为 gap = pad）
         item_w = (bar.width() - pad * 2.0 - gap * (count - 1)) / count
-        item_h = bar.height() - pad * 2.0
+        item_h = max(12.0, bar.height() - pad * 2.0)
         y = bar.top() + pad
         result: list[tuple[str, QRectF]] = []
         for idx, (mode_id, _, _) in enumerate(EFFECT_MODES):
@@ -635,7 +636,7 @@ class ShredderWidget(QWidget):
         content_rect = lcd_rect.adjusted(10.0, 2.0, -10.0, -2.0)
 
         if self._papers:
-            prefix = "正在放入文件…"
+            prefix = "正在放入文件"
             suffix = f"{len(self._papers)}"
             font = QFont("Microsoft YaHei", 9, QFont.Weight.Bold)
             painter.setFont(font)
@@ -1156,7 +1157,7 @@ class ShredderWidget(QWidget):
                 self._auto_dock_after_shred = False
                 self._dock_timer.start(AUTO_DOCK_DELAY_MS)
         else:
-            self._status_msg = f"正在放入文件… {len(self._papers)}"
+            self._status_msg = f"正在放入文件 {len(self._papers)}"
 
         self.update()
 
@@ -1220,7 +1221,7 @@ class ShredderWidget(QWidget):
             added += 1
 
         self._led_color = Theme.LED_SHREDDING
-        self._status_msg = f"正在放入文件… {len(self._papers)}"
+        self._status_msg = f"正在放入文件 {len(self._papers)}"
         self._sync_sound_state()
         self._spawn_initial_strips_if_needed()
         self.update()
@@ -1403,7 +1404,17 @@ class ShredderWidget(QWidget):
         painter.setClipPath(slot_path)
         now_ms = float(self._clock.elapsed())
         active_teeth = bool(self._papers or self._hover_drop)
-        roller_rect = QRectF(slot_rect.left() + 8.0, slot_rect.center().y() - 3.0, slot_rect.width() - 16.0, 6.0)
+
+        tooth_top_y = slot_rect.bottom() - 5.5
+        roller_h = 6.0
+        # 进度条/滚轮在 slot_rect.top() 与下方黄色短线 tooth_top_y 之间垂直居中
+        roller_center_y = (slot_rect.top() + tooth_top_y) / 2.0
+        roller_rect = QRectF(
+            slot_rect.left() + 8.0,
+            roller_center_y - roller_h / 2.0,
+            slot_rect.width() - 16.0,
+            roller_h,
+        )
         roller_grad = QLinearGradient(0, roller_rect.top(), 0, roller_rect.bottom())
         roller_grad.setColorAt(0.0, Theme.ROLLER_LIGHT)
         roller_grad.setColorAt(0.5, Theme.ROLLER_DARK)
@@ -1429,7 +1440,7 @@ class ShredderWidget(QWidget):
         while tx < slot_rect.right() - 14.0:
             bite_dy = math.sin(now_ms * 0.018 + idx_tooth * 0.7) * 0.8 if active_teeth else 0.0
             painter.drawLine(
-                QPointF(tx, slot_rect.bottom() - 5.5 + bite_dy),
+                QPointF(tx, tooth_top_y + bite_dy),
                 QPointF(tx + 2.2, slot_rect.bottom() - 1.5),
             )
             tx += 8.0
@@ -1503,7 +1514,7 @@ class ShredderWidget(QWidget):
 
         # 5. 顶部进纸口向下吞入的纸张卡片动画
         painter.save()
-        feed_clip = QRectF(slot_rect.left(), slot_rect.top() - 18.0, slot_rect.width(), slot_rect.height() + 26.0)
+        feed_clip = QRectF(slot_rect.left(), 0.0, slot_rect.width(), slot_rect.height() + 26.0)
         painter.setClipRect(feed_clip)
         bite_line_y = slot_rect.bottom() - 1.0
         for paper in self._papers:

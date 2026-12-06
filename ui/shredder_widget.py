@@ -34,10 +34,8 @@ from ui.particles import (
 from ui.theme import Theme
 
 EFFECT_MODES: tuple[tuple[str, str, str], ...] = (
-    ("strips", "条纸", "条状碎纸模式"),
-    ("confetti", "颗粒", "粒状碎屑模式"),
-    ("vaporize", "气化", "光束气化模式"),
-    ("reel", "卷绞", "磁带卷绞模式"),
+    ("strips", "条切", "条切粉碎模式"),
+    ("confetti", "粒碎", "粒碎粉碎模式"),
 )
 MODE_TO_FULL_NAME: dict[str, str] = {m: full_name for m, _, full_name in EFFECT_MODES}
 VALID_EFFECT_MODES: frozenset[str] = frozenset(m for m, _, _ in EFFECT_MODES)
@@ -892,7 +890,7 @@ class ShredderWidget(QWidget):
         toggle_act.triggered.connect(self.toggle_mode)
         menu.addAction(toggle_act)
 
-        effect_menu = menu.addMenu("粉碎特效模式")
+        effect_menu = menu.addMenu("粉碎模式")
         group = QActionGroup(effect_menu)
         group.setExclusive(True)
         for mode_id, _, mode_label in EFFECT_MODES:
@@ -1101,6 +1099,7 @@ class ShredderWidget(QWidget):
                 self._effect_mode,
                 count=28,
                 success=True,
+                pile=self._pile,
             )
             self._last_strip_spawn_ms = self._clock.elapsed()
 
@@ -1119,6 +1118,7 @@ class ShredderWidget(QWidget):
                     self._effect_mode,
                     count=STRIP_SUSTAIN_BATCH_COUNT,
                     success=True,
+                    pile=self._pile,
                 )
 
     def _sync_sound_state(self) -> None:

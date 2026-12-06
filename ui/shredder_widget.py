@@ -34,6 +34,8 @@ EFFECT_MODES: tuple[tuple[str, str, str], ...] = (
     ("reel", "卷绞", "磁带卷绞"),
 )
 VALID_EFFECT_MODES: frozenset[str] = frozenset(m for m, _, _ in EFFECT_MODES)
+UPPER_BOX_RADIUS: float = 8.0
+TRAY_BOX_RADIUS: float = 10.0
 
 
 @dataclass
@@ -731,7 +733,7 @@ class ShredderWidget(QWidget):
         bar_grad.setColorAt(0.0, Theme.SELECTOR_BAR_TOP)
         bar_grad.setColorAt(1.0, Theme.SELECTOR_BAR_BOT)
         bar_path = QPainterPath()
-        bar_path.addRoundedRect(bar, 11.0, 11.0)
+        bar_path.addRoundedRect(bar, UPPER_BOX_RADIUS, UPPER_BOX_RADIUS)
         painter.fillPath(bar_path, bar_grad)
         painter.setPen(QPen(Theme.SELECTOR_BAR_BORDER, 1.3))
         painter.drawPath(bar_path)
@@ -753,7 +755,7 @@ class ShredderWidget(QWidget):
         thumb_grad.setColorAt(1.0, Theme.SELECTOR_ACTIVE_BOT)
 
         thumb_path = QPainterPath()
-        thumb_path.addRoundedRect(thumb_rect, 7.0, 7.0)
+        thumb_path.addRoundedRect(thumb_rect, 5.5, 5.5)
         painter.fillPath(thumb_path, thumb_grad)
         painter.setPen(QPen(Theme.SELECTOR_ACTIVE_BORDER, 1.35))
         painter.drawPath(thumb_path)
@@ -778,7 +780,7 @@ class ShredderWidget(QWidget):
             if not active and hover_factor > 0.01:
                 shadow_rect = r.adjusted(1.5, 0.5, -1.5, -0.5)
                 seg_path = QPainterPath()
-                seg_path.addRoundedRect(shadow_rect, 6.5, 6.5)
+                seg_path.addRoundedRect(shadow_rect, 5.0, 5.0)
                 hover_fill = QColor("#090414")
                 hover_fill.setAlpha(int(95 * hover_factor))
                 painter.fillPath(seg_path, hover_fill)
@@ -1364,7 +1366,7 @@ class ShredderWidget(QWidget):
         lcd_grad.setColorAt(0.0, Theme.LCD_TOP)
         lcd_grad.setColorAt(1.0, Theme.LCD_BOTTOM)
         lcd_path = QPainterPath()
-        lcd_path.addRoundedRect(lcd_rect, 10, 10)
+        lcd_path.addRoundedRect(lcd_rect, UPPER_BOX_RADIUS, UPPER_BOX_RADIUS)
         painter.fillPath(lcd_path, lcd_grad)
 
         painter.save()
@@ -1394,7 +1396,7 @@ class ShredderWidget(QWidget):
             slot_grad.setColorAt(1.0, QColor("#2E1A5E"))
 
         slot_path = QPainterPath()
-        slot_path.addRoundedRect(slot_rect, 6, 6)
+        slot_path.addRoundedRect(slot_rect, UPPER_BOX_RADIUS, UPPER_BOX_RADIUS)
         painter.fillPath(slot_path, slot_grad)
 
         painter.save()
@@ -1473,7 +1475,7 @@ class ShredderWidget(QWidget):
         tray_grad.setColorAt(0.75, Theme.TRAY_BOTTOM)
         tray_grad.setColorAt(1.0, QColor("#241447"))
         tray_path = QPainterPath()
-        tray_path.addRoundedRect(tray_rect, 12, 12)
+        tray_path.addRoundedRect(tray_rect, TRAY_BOX_RADIUS, TRAY_BOX_RADIUS)
         painter.fillPath(tray_path, tray_grad)
 
         painter.save()

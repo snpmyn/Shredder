@@ -2,12 +2,13 @@ from PySide6.QtGui import QColor
 
 
 class Theme:
-    # 窗口尺寸与模式（收紧下方多余高度）
+    # 窗口尺寸与模式
     FULL_SIZE = (340, 412)
     MINI_SIZE = (136, 124)
 
     # 窗口与投影
     SHADOW_COLOR = QColor(0, 0, 0, 95)
+    SHADOW_SOFT = QColor(0, 0, 0, 46)
     WINDOW_RADIUS = 26.0
     INNER_RADIUS = 20.0
     MINI_RADIUS = 28.0
@@ -18,14 +19,25 @@ class Theme:
     FRAME_LOWER_MID = QColor("#29303D")
     FRAME_BOTTOM = QColor("#161A22")
     FRAME_BORDER = QColor("#AEBACF")
+    FRAME_HIGHLIGHT = QColor(255, 255, 255, 48)
+    FRAME_INSET_SHADOW = QColor(0, 0, 0, 72)
 
     # 内部磨砂暗色面板
     PANEL_TOP = QColor("#242A35")
     PANEL_MID = QColor("#191E27")
     PANEL_BOTTOM = QColor("#12151C")
+    PANEL_INSET_DARK = QColor(0, 0, 0, 96)
+    PANEL_INSET_LIGHT = QColor(255, 255, 255, 16)
 
-    # 拉丝纹理
+    # 拉丝纹理与硬件细节
     BRUSH_LINE = QColor(255, 255, 255, 9)
+    SCREW_FACE_TOP = QColor("#647085")
+    SCREW_FACE_BOT = QColor("#262D3A")
+    SCREW_RING = QColor("#11151C")
+    SCREW_SLOT = QColor("#131720")
+    ROLLER_DARK = QColor("#1C222D")
+    ROLLER_LIGHT = QColor("#4A5568")
+    BLADE_TOOTH = QColor("#CBD5E1")
 
     # LED 状态指示灯
     LED_IDLE = QColor("#34D399")
@@ -42,11 +54,13 @@ class Theme:
     LCD_TOP = QColor("#0A0E14")
     LCD_BOTTOM = QColor("#151D26")
     LCD_BORDER = QColor("#334155")
+    LCD_GLARE = QColor(255, 255, 255, 18)
 
     # 出纸托盘与碎纸屑色板
     TRAY_TOP = QColor("#10131A")
     TRAY_BOTTOM = QColor("#1A202C")
     TRAY_BORDER = QColor("#2D3748")
+    TRAY_SHADOW = QColor(0, 0, 0, 110)
 
     PAPER_TOP = QColor("#FFFFFF")
     PAPER_BOTTOM = QColor("#E2E8F0")

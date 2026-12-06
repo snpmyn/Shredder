@@ -54,18 +54,24 @@ def _panel_gap() -> float:
     return 12.0
 
 
+def _led_radius() -> float:
+    return 5.0
+
+
 class ShredderWidget(QWidget):
     def __init__(self, custom_wav_path: str | None = None) -> None:
         super().__init__()
         self.setWindowTitle("粉碎器")
         self._settings = QSettings("ShredderPro", "shredder")
-        self._mini_mode: bool = False
         self._ball_mode: bool = False
         self._auto_dock_after_shred: bool = False
         self._dock_edge: str = "right"
         self._pending_dock_edge: str | None = None
         self._effect_mode: str = self._load_saved_effect_mode()
         self._is_closing: bool = False
+        self._failed_count: int = 0
+        self._last_failed_msg: str = ""
+        self._last_success_msg: str = "已彻底粉碎"
         self.setFixedSize(*Theme.FULL_SIZE)
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
@@ -244,34 +250,20 @@ class ShredderWidget(QWidget):
         self._dock_edge = target
 
         x, y = float(self.x()), float(self.y())
-        if target == "right":
-            x = avail.right() - w - margin
+        if target in ("left", "right"):
+            x = (avail.right() - w - margin) if target == "right" else (avail.left() + margin)
             y = (
                 avail.top() + (avail.height() - h) / 2.0
                 if center_on_edge
                 else max(avail.top() + margin, min(avail.bottom() - h - margin, y))
             )
-        elif target == "left":
-            x = avail.left() + margin
-            y = (
-                avail.top() + (avail.height() - h) / 2.0
-                if center_on_edge
-                else max(avail.top() + margin, min(avail.bottom() - h - margin, y))
-            )
-        elif target == "top":
+        else:
             x = (
                 avail.left() + (avail.width() - w) / 2.0
                 if center_on_edge
                 else max(avail.left() + margin, min(avail.right() - w - margin, x))
             )
-            y = avail.top() + margin
-        elif target == "bottom":
-            x = (
-                avail.left() + (avail.width() - w) / 2.0
-                if center_on_edge
-                else max(avail.left() + margin, min(avail.right() - w - margin, x))
-            )
-            y = avail.bottom() - h - margin
+            y = (avail.bottom() - h - margin) if target == "bottom" else (avail.top() + margin)
         self.move(int(round(x)), int(round(y)))
 
     def _snap_window_to_edge(
@@ -290,19 +282,21 @@ class ShredderWidget(QWidget):
         min_y = avail.top() + margin
         max_y = avail.bottom() - h - margin
 
-        x = max(min_x, min(max_x, desired_x))
-        y = max(min_y, min(max_y, desired_y))
+        x = desired_x
+        y = desired_y
+        if threshold > 0:
+            if abs(desired_x - min_x) <= threshold:
+                x = min_x
+            elif abs(max_x - desired_x) <= threshold:
+                x = max_x
 
-        if abs(desired_x - min_x) <= threshold:
-            x = min_x
-        elif abs(max_x - desired_x) <= threshold:
-            x = max_x
+            if abs(desired_y - min_y) <= threshold:
+                y = min_y
+            elif abs(max_y - desired_y) <= threshold:
+                y = max_y
 
-        if abs(desired_y - min_y) <= threshold:
-            y = min_y
-        elif abs(max_y - desired_y) <= threshold:
-            y = max_y
-
+        x = max(min_x, min(max_x, x))
+        y = max(min_y, min(max_y, y))
         return int(x), int(y)
 
     def _clamp_full_to_screen(self, anchor_global: QPoint | None = None) -> None:
@@ -322,7 +316,6 @@ class ShredderWidget(QWidget):
         old_center = self.geometry().center()
 
         self._ball_mode = True
-        self._mini_mode = False
         self._pending_dock_edge = None
         self._strips.clear()
         self._hover_btn = None
@@ -352,7 +345,6 @@ class ShredderWidget(QWidget):
 
         ball_center = self.geometry().center()
         self._ball_mode = False
-        self._mini_mode = False
         self._pending_dock_edge = None
         self.setToolTip("")
         self.unsetCursor()
@@ -379,32 +371,21 @@ class ShredderWidget(QWidget):
 
     def _shell_rect(self) -> QRectF:
         w, h = float(self.width()), float(self.height())
-        if self._mini_mode:
-            return QRectF(8.0, 8.0, w - 16.0, h - 16.0)
         return QRectF(14.0, 10.0, w - 28.0, h - 20.0)
 
     def _inner_panel_rect(self) -> QRectF:
         shell = self._shell_rect()
-        fw = Theme.MINI_FRAME_WIDTH if self._mini_mode else Theme.FRAME_WIDTH
+        fw = Theme.FRAME_WIDTH
         return shell.adjusted(fw, fw, -fw, -fw)
-
-    def _led_radius(self) -> float:
-        return 3.5 if self._mini_mode else 5.0
 
     def _header_geometry(self) -> tuple[QPointF, QRectF, QRectF]:
         panel = self._inner_panel_rect()
         gap_v = _panel_gap()
-        led_r = self._led_radius()
-        if self._mini_mode:
-            btn_top = panel.top() + 8.0
-            edge_pad = 8.0
-            btn_size = 14.0
-            gap = 4.0
-        else:
-            btn_top = panel.top() + gap_v
-            edge_pad = 14.0
-            btn_size = 24.0
-            gap = 8.0
+        led_r = _led_radius()
+        btn_top = panel.top() + gap_v
+        edge_pad = 14.0
+        btn_size = 24.0
+        gap = 8.0
 
         center_y = btn_top + btn_size / 2.0
         led_center = QPointF(panel.left() + edge_pad + led_r, center_y)
@@ -432,8 +413,6 @@ class ShredderWidget(QWidget):
         return mode_rect
 
     def _selector_bar_rect(self) -> QRectF:
-        if self._mini_mode:
-            return QRectF()
         panel = self._inner_panel_rect()
         _, _, close_rect = self._header_geometry()
         bar_top = close_rect.bottom() + _panel_gap()
@@ -457,8 +436,6 @@ class ShredderWidget(QWidget):
         return QRectF(panel.left() + 12.0, top_y, panel.width() - 24.0, height)
 
     def _mode_selector_rects(self) -> list[tuple[str, QRectF]]:
-        if self._mini_mode:
-            return []
         bar = self._selector_bar_rect()
         pad = 5.5
         gap = 7.5
@@ -480,8 +457,6 @@ class ShredderWidget(QWidget):
         return None
 
     def _hit_test_effect_mode(self, pos: QPointF) -> str | None:
-        if self._mini_mode:
-            return None
         for mode_id, r in self._mode_selector_rects():
             if r.contains(pos):
                 return mode_id
@@ -530,7 +505,17 @@ class ShredderWidget(QWidget):
         painter.drawPath(path)
 
     @staticmethod
-    def _draw_mode_icon(painter: QPainter, rect: QRectF, pressed: bool = False) -> None:
+    def _make_round_pen(width: float) -> QPen:
+        return QPen(
+            QColor("#FFFFFF"),
+            width,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+
+    @classmethod
+    def _draw_mode_icon(cls, painter: QPainter, rect: QRectF, pressed: bool = False) -> None:
         r = QRectF(rect)
         if pressed:
             r.translate(0.0, 1.2)
@@ -541,14 +526,7 @@ class ShredderWidget(QWidget):
 
         # 右侧竖向吸附线（两端圆角）
         edge_x = inner.right() - (0.6 if compact else 1.0)
-        v_pen = QPen(
-            QColor("#FFFFFF"),
-            lw,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.RoundCap,
-            Qt.PenJoinStyle.RoundJoin,
-        )
-        painter.setPen(v_pen)
+        painter.setPen(cls._make_round_pen(lw))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawLine(QPointF(edge_x, inner.top()), QPointF(edge_x, inner.bottom()))
 
@@ -560,36 +538,22 @@ class ShredderWidget(QWidget):
         painter.setBrush(QColor("#FFFFFF"))
         painter.drawEllipse(QPointF(dot_cx, mid_y), dot_r, dot_r)
 
-        h_pen = QPen(
-            QColor("#FFFFFF"),
-            lw,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.RoundCap,
-            Qt.PenJoinStyle.RoundJoin,
-        )
-        painter.setPen(h_pen)
+        painter.setPen(cls._make_round_pen(lw))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         h_start_x = dot_cx + dot_r + (1.6 if compact else 2.2)
         h_end_x = edge_x - (1.8 if compact else 2.4)
         if h_end_x > h_start_x:
             painter.drawLine(QPointF(h_start_x, mid_y), QPointF(h_end_x, mid_y))
 
-    @staticmethod
-    def _draw_close_icon(painter: QPainter, rect: QRectF, pressed: bool = False) -> None:
+    @classmethod
+    def _draw_close_icon(cls, painter: QPainter, rect: QRectF, pressed: bool = False) -> None:
         r = QRectF(rect)
         if pressed:
             r.translate(0.0, 1.2)
         compact = r.width() < 18
         pad = 4.0 if compact else 6.5
         inner = r.adjusted(pad, pad, -pad, -pad)
-        pen = QPen(
-            QColor("#FFFFFF"),
-            1.3 if compact else 1.55,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.RoundCap,
-            Qt.PenJoinStyle.RoundJoin,
-        )
-        painter.setPen(pen)
+        painter.setPen(cls._make_round_pen(1.3 if compact else 1.55))
         painter.drawLine(inner.topLeft(), inner.bottomRight())
         painter.drawLine(inner.topRight(), inner.bottomLeft())
 
@@ -745,7 +709,7 @@ class ShredderWidget(QWidget):
         return shell_path
 
     def _update_selector_animations(self, dt: float) -> bool:
-        if self._mini_mode or self._ball_mode:
+        if self._ball_mode:
             return False
         rects = dict(self._mode_selector_rects())
         if not rects:
@@ -783,8 +747,6 @@ class ShredderWidget(QWidget):
         return changed
 
     def _draw_surface_effect_selector(self, painter: QPainter) -> None:
-        if self._mini_mode:
-            return
         bar = self._selector_bar_rect()
         bar_grad = QLinearGradient(bar.left(), bar.top(), bar.right(), bar.bottom())
         bar_grad.setColorAt(0.0, Theme.SELECTOR_BAR_TOP)
@@ -860,7 +822,7 @@ class ShredderWidget(QWidget):
     def contextMenuEvent(self, event) -> None:
         menu = QMenu(self)
         toggle_act = QAction(
-            "切换到完整机身" if (self._mini_mode or self._ball_mode) else "吸附为边缘小球",
+            "切换到完整机身" if self._ball_mode else "吸附为边缘小球",
             self,
         )
         toggle_act.triggered.connect(self.toggle_mode)
@@ -968,8 +930,8 @@ class ShredderWidget(QWidget):
                 self.move(sx, sy)
                 if self._moved_during_drag and not self._papers:
                     new_pending = self._detect_drag_dock_edge(
-                        target_pt.x(),
-                        target_pt.y(),
+                        sx,
+                        sy,
                         global_pos,
                     )
                     if new_pending != self._pending_dock_edge:
@@ -1057,7 +1019,7 @@ class ShredderWidget(QWidget):
         self.update()
 
     def _spawn_initial_strips_if_needed(self) -> None:
-        if self._mini_mode or self._ball_mode:
+        if self._ball_mode:
             return
         if len(self._strips) < 24:
             spawn_strips_for_mode(
@@ -1070,7 +1032,7 @@ class ShredderWidget(QWidget):
             self._last_strip_spawn_ms = self._clock.elapsed()
 
     def _sustain_strips_during_delete(self, now_ms: int) -> None:
-        if self._mini_mode or self._ball_mode:
+        if self._ball_mode:
             return
         has_active_delete = any(not p.delete_finished for p in self._papers)
         if not has_active_delete:
@@ -1086,24 +1048,40 @@ class ShredderWidget(QWidget):
                     success=True,
                 )
 
+    def _sync_sound_state(self) -> None:
+        if self._is_closing or not self._papers:
+            self._sound.stop()
+        else:
+            self._sound.start()
+
     def _finalize_paper_item(self, paper: PaperItem) -> None:
         if self._is_closing or not self.isVisible():
             return
         if paper in self._papers:
             self._papers.remove(paper)
 
+        if paper.delete_ok:
+            self._last_success_msg = paper.delete_msg or "已彻底粉碎"
+        else:
+            self._failed_count += 1
+            self._last_failed_msg = paper.delete_msg or "删除失败"
+
         if not self._papers:
-            self._sound.stop()
-            if paper.delete_ok:
-                self._schedule_idle_reset(
-                    status_text=paper.delete_msg or "已彻底粉碎",
-                    led_color=Theme.LED_IDLE,
+            self._sync_sound_state()
+            if self._failed_count > 0:
+                summary = (
+                    f"无法删除: {self._last_failed_msg}"
+                    if self._failed_count == 1
+                    else f"{self._failed_count} 项失败: {self._last_failed_msg}"
                 )
             else:
-                self._schedule_idle_reset(
-                    status_text=f"无法删除: {paper.delete_msg}",
-                    led_color=Theme.LED_IDLE,
-                )
+                summary = self._last_success_msg
+            self._failed_count = 0
+            self._last_failed_msg = ""
+            self._schedule_idle_reset(
+                status_text=summary,
+                led_color=Theme.LED_IDLE,
+            )
             if self._auto_dock_after_shred:
                 self._auto_dock_after_shred = False
                 self._dock_timer.start(AUTO_DOCK_DELAY_MS)
@@ -1182,12 +1160,14 @@ class ShredderWidget(QWidget):
         event.acceptProposedAction()
         self._led_color = Theme.LED_SHREDDING
         self._status_msg = f"正在粉碎 {len(self._papers)}"
-        self._sound.start()
+        self._sync_sound_state()
         self._spawn_initial_strips_if_needed()
         self.update()
 
     def _on_wipe_done(self, paper: PaperItem, ok: bool, msg: str) -> None:
         if self._is_closing or not self.isVisible():
+            return
+        if paper not in self._papers:
             return
         paper.delete_finished = True
         paper.delete_ok = ok
@@ -1222,9 +1202,8 @@ class ShredderWidget(QWidget):
                     paper.jitter_x = 0.0
                 needs_repaint = True
 
-                if paper.y >= paper.target_y and not paper.submitted:
+                if paper.y >= paper.target_y:
                     paper.shredded = True
-                    paper.submitted = True
                     future = self._executor.submit(
                         secure_delete_target,
                         paper.path,
@@ -1244,8 +1223,7 @@ class ShredderWidget(QWidget):
             elif paper.delete_finished and now_ms >= paper.finish_ready_ms:
                 self._finalize_paper_item(paper)
 
-        if not self._papers:
-            self._sound.stop()
+        self._sync_sound_state()
 
         if step_strips(self._strips, self._tray_rect(), dt):
             needs_repaint = True
@@ -1339,7 +1317,7 @@ class ShredderWidget(QWidget):
         shell_path = self._draw_modern_shell(painter, shell, Theme.SHELL_RADIUS)
 
         led_center, mode_rect, close_rect = self._header_geometry()
-        self._draw_top_led(painter, led_center, radius=self._led_radius())
+        self._draw_top_led(painter, led_center, radius=_led_radius())
 
         painter.setFont(QFont("Microsoft YaHei", 11, QFont.Weight.Bold))
         painter.setPen(QColor("#F7DE94"))

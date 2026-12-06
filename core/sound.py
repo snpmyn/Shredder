@@ -76,9 +76,9 @@ class ShredSoundPlayer:
             tmp.write(build_shred_wav_bytes(duration_sec=0.72))
             tmp.flush()
             tmp.close()
-            temp_file_path = tmp.name
-            self._temp_path = temp_file_path
-            wav_source_path = temp_file_path
+            self._temp_path = tmp.name
+            assert self._temp_path is not None
+            wav_source_path = self._temp_path
 
         self._effect = QSoundEffect(parent)
         self._effect.setSource(QUrl.fromLocalFile(wav_source_path))
@@ -96,6 +96,7 @@ class ShredSoundPlayer:
     def cleanup(self) -> None:
         try:
             self.stop()
+            self._effect.setSource(QUrl())
         except RuntimeError:
             pass
         if self._temp_path:

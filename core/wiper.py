@@ -131,10 +131,8 @@ def can_delete_target(target_path: str, protected_files: set[str] | None = None)
         return True, ""
 
     if os.path.isfile(abs_path):
-        if not os.access(abs_path, os.R_OK | os.W_OK):
-            # 允许通过 _make_writable 尝试修改只读属性，但若仍不可写则提示只读/无权限
-            if not os.access(abs_path, os.W_OK):
-                return False, "文件只读或无写权限"
+        if not os.access(abs_path, os.W_OK):
+            return False, "文件只读或无写权限"
         try:
             with open(abs_path, "r+b"):
                 pass
@@ -153,12 +151,12 @@ def can_delete_target(target_path: str, protected_files: set[str] | None = None)
 
 
 def is_small_target(target_path: str, threshold_bytes: int = SMALL_FILE_THRESHOLD_BYTES) -> bool:
-    """判断目标是否为过小文件（目录默认不算过小单文件）"""
+    """判断目标是否为过小文件（目录与符号链接默认不算过小单文件）"""
     if not target_path:
         return True
     abs_path = os.path.abspath(target_path)
     if os.path.islink(abs_path):
-        return True
+        return False
     if os.path.isfile(abs_path):
         try:
             return os.path.getsize(abs_path) < threshold_bytes
@@ -167,7 +165,7 @@ def is_small_target(target_path: str, threshold_bytes: int = SMALL_FILE_THRESHOL
     return False
 
 
-def secure_delete_file(file_path: str, max_overwrite_bytes: int = 16 * 1024 * 1024) -> bool:
+def secure_delete_file(file_path: str, max_overwrite_bytes: int | None = None) -> bool:
     """覆写文件内容 + 随机改名 + 绕过回收站彻底删除"""
     if os.path.islink(file_path):
         _make_writable(file_path)
@@ -185,7 +183,7 @@ def secure_delete_file(file_path: str, max_overwrite_bytes: int = 16 * 1024 * 10
     try:
         file_size = os.path.getsize(file_path)
         if file_size > 0:
-            to_write = min(file_size, max_overwrite_bytes)
+            to_write = file_size if max_overwrite_bytes is None else min(file_size, max_overwrite_bytes)
             chunk_size = 65536
             remaining = to_write
             with open(file_path, "r+b") as f:
@@ -196,7 +194,7 @@ def secure_delete_file(file_path: str, max_overwrite_bytes: int = 16 * 1024 * 10
                 f.flush()
                 os.fsync(f.fileno())
     except OSError:
-        pass
+        return False
 
     parent_dir = os.path.dirname(file_path)
     random_name = f".shred_{random.randbytes(8).hex()}"
@@ -268,7 +266,10 @@ def secure_delete_target(
         if skipped_count == 0:
             _make_writable(abs_path)
             try:
-                os.rmdir(abs_path)
+                if os.path.islink(abs_path):
+                    os.unlink(abs_path)
+                else:
+                    os.rmdir(abs_path)
             except OSError:
                 shutil.rmtree(abs_path, onerror=_handle_remove_readonly)
 
@@ -276,6 +277,6 @@ def secure_delete_target(
             return True, "文件夹已彻底粉碎"
         if skipped_count > 0:
             return False, f"部分保留 / 跳过 {skipped_count} 项"
-        return False, f"部分残留 跳过 {skipped_count} 项"
+        return False, "文件夹未能完全移除"
 
     return False, "不支持的目标类型"

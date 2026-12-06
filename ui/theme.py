@@ -4,7 +4,6 @@ from PySide6.QtGui import QColor
 class Theme:
     # 窗口尺寸与模式
     FULL_SIZE = (340, 412)
-    MINI_SIZE = (136, 124)
     BALL_SIZE = (64, 64)
     EDGE_SNAP_MARGIN = 6
 
@@ -12,13 +11,6 @@ class Theme:
     SHELL_RADIUS = 22.0
     INNER_RADIUS = 14.0
     FRAME_WIDTH = 10.0
-    MINI_FRAME_WIDTH = 6.0
-
-    # 窗口与投影
-    SHADOW_COLOR = QColor(0, 0, 0, 80)
-    SHADOW_SOFT = QColor(0, 0, 0, 38)
-    WINDOW_RADIUS = 22.0
-    MINI_RADIUS = 22.0
 
     # 多巴胺外框渐变（热粉 -> 活力橙 -> 电光紫 -> 天蓝/青，降低刺眼感）
     FRAME_TOP = QColor("#F45B9A")
@@ -28,13 +20,11 @@ class Theme:
     FRAME_BORDER = QColor("#F7D060")
     FRAME_HOVER_BORDER = QColor("#38E8C6")
     FRAME_HIGHLIGHT = QColor(255, 255, 255, 42)
-    FRAME_INSET_SHADOW = QColor(0, 0, 0, 76)
 
     # 克制深色内嵌面板（托住多巴胺元素，不抢视线）
     PANEL_TOP = QColor("#1D1633")
     PANEL_MID = QColor("#182036")
     PANEL_BOTTOM = QColor("#132238")
-    PANEL_INSET_DARK = QColor(0, 0, 0, 92)
     PANEL_INSET_LIGHT = QColor(255, 255, 255, 16)
 
     # 顶栏按钮：保留鲜明多巴胺区分，降低过亮描边与泛白感
@@ -60,10 +50,6 @@ class Theme:
 
     # 拉丝纹理与硬件细节
     BRUSH_LINE = QColor(255, 255, 255, 8)
-    SCREW_FACE_TOP = QColor("#5A657A")
-    SCREW_FACE_BOT = QColor("#242B38")
-    SCREW_RING = QColor("#11151C")
-    SCREW_SLOT = QColor("#131720")
     ROLLER_DARK = QColor("#2E1A5E")
     ROLLER_LIGHT = QColor("#38D6BE")
     BLADE_TOOTH = QColor("#F2C94C")
@@ -89,7 +75,6 @@ class Theme:
     TRAY_TOP = QColor("#110D22")
     TRAY_BOTTOM = QColor("#18122E")
     TRAY_BORDER = QColor("#5B438A")
-    TRAY_SHADOW = QColor(0, 0, 0, 100)
 
     PAPER_TOP = QColor("#FAF6EE")
     PAPER_BOTTOM = QColor("#F7E4EC")
@@ -104,8 +89,4 @@ class Theme:
         QColor("#38A3E8"),
         QColor("#F27D3B"),
         QColor("#B37FEB"),
-    ]
-    WARN_STRIPS = [
-        QColor("#E6486E"),
-        QColor("#E89638"),
     ]

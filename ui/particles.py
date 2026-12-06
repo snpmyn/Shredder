@@ -17,7 +17,6 @@ class PaperItem:
     width: float = 212.0
     height: float = 42.0
     shredded: bool = False
-    submitted: bool = False
     jitter_x: float = 0.0
     is_small: bool = False
     delete_finished: bool = False

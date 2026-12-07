@@ -35,6 +35,9 @@ from ui.theme import Theme
 UPPER_BOX_RADIUS: float = 8.0
 TRAY_BOX_RADIUS: float = 10.0
 
+BODY_INNER_PADDING: float = 10.0
+HEAD_BOTTOM_GAP: float = 10.0
+
 TICK_INTERVAL_MS: int = 16
 DRAG_MOVE_THRESHOLD_PX: int = 4
 WINDOW_SNAP_THRESHOLD_PX: int = 24
@@ -403,7 +406,13 @@ class ShredderWidget(QWidget):
 
     def _head_shell_rect(self) -> QRectF:
         body = self._body_shell_rect()
-        return QRectF(body.left(), body.top(), body.width(), 256.0)
+        pad = BODY_INNER_PADDING
+        inner_left = body.left() + pad
+        inner_top = body.top() + pad
+        inner_w = max(0.0, body.width() - pad * 2.0)
+        max_h = max(0.0, body.height() - pad * 2.0 - HEAD_BOTTOM_GAP)
+        head_h = min(256.0, max_h)
+        return QRectF(inner_left, inner_top, inner_w, head_h)
 
     def _head_inner_rect(self) -> QRectF:
         shell = self._head_shell_rect()
@@ -463,11 +472,12 @@ class ShredderWidget(QWidget):
     def _tray_shell_rect(self) -> QRectF:
         body = self._body_shell_rect()
         head = self._head_shell_rect()
-        tray_w = body.width() - 16.0
-        tray_left = body.center().x() - tray_w / 2.0
-        tray_top = head.bottom() + 2.0
-        tray_bottom = body.bottom() - 8.0
-        return QRectF(tray_left, tray_top, tray_w, max(130.0, tray_bottom - tray_top))
+        pad = BODY_INNER_PADDING
+        tray_left = body.left() + pad
+        tray_top = head.bottom() + HEAD_BOTTOM_GAP
+        tray_bottom = body.bottom() - pad
+        tray_w = max(0.0, body.width() - pad * 2.0)
+        return QRectF(tray_left, tray_top, tray_w, max(0.0, tray_bottom - tray_top))
 
     def _tray_rect(self) -> QRectF:
         return self._tray_shell_rect().adjusted(6.0, 6.0, -6.0, -6.0)
@@ -722,6 +732,14 @@ class ShredderWidget(QWidget):
         top_sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
         painter.fillRect(QRectF(body.left(), body.top(), body.width(), 18.0), top_sheen)
 
+        head_shell = self._head_shell_rect()
+        head_shell_path = QPainterPath()
+        head_shell_path.addRoundedRect(head_shell, Theme.TRAY_RADIUS, Theme.TRAY_RADIUS)
+        head_shell_grad = QLinearGradient(head_shell.left(), head_shell.top(), head_shell.right(), head_shell.bottom())
+        head_shell_grad.setColorAt(0.0, Theme.FRAME_UPPER_MID)
+        head_shell_grad.setColorAt(1.0, Theme.FRAME_BOTTOM)
+        painter.fillPath(head_shell_path, head_shell_grad)
+
         panel_rect = self._head_inner_rect()
         panel_grad = QLinearGradient(0, panel_rect.top(), 0, panel_rect.bottom())
         panel_grad.setColorAt(0.0, Theme.PANEL_TOP)
@@ -746,6 +764,11 @@ class ShredderWidget(QWidget):
 
         painter.setPen(QPen(QColor("#0B0C0F"), 1.25))
         painter.drawPath(panel_path)
+
+        subtle_head_border = QColor(Theme.FRAME_BORDER)
+        subtle_head_border.setAlpha(90)
+        painter.setPen(QPen(Theme.FRAME_HOVER_BORDER if self._hover_drop else subtle_head_border, 1.0))
+        painter.drawPath(head_shell_path)
 
         painter.restore()
 

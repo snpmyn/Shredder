@@ -47,7 +47,7 @@ RESET_STATUS_DELAY_MS: int = 1500
 AUTO_DOCK_DELAY_MS: int = 600
 IDLE_SLOT_REPAINT_INTERVAL_MS: int = 120
 MIN_SHRED_DURATION_MS: int = 720
-EFFECT_SUSTAIN_INTERVAL_MS: int = 120
+EFFECT_SUSTAIN_INTERVAL_MS: int = 110
 
 
 @dataclass
@@ -1088,7 +1088,7 @@ class ShredderWidget(QWidget):
             event.acceptProposedAction()
             self._hover_drop = True
             self._led_color = Theme.LED_HOVER
-            self._status_msg = "松手，安全放入碎纸篓"
+            self._status_msg = "松手 🟡 安全放入碎纸篓"
             self.update()
         else:
             event.ignore()

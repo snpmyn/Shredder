@@ -1,6 +1,7 @@
 import math
 import os
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QElapsedTimer, QPoint, QPointF, QRectF, QSettings, Qt, QTimer
@@ -23,22 +24,13 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QWidget
 
 from core.sound import ShredSoundPlayer
 from core.wiper import can_delete_target, is_small_target, secure_delete_target
-from ui.particles import (
-    ConfettiStrip,
-    DebrisPile,
-    PaperItem,
-    draw_strips,
-    spawn_strips_for_mode,
-    step_strips,
+from ui.effects import (
+    EFFECT_MODES,
+    MODE_TO_FULL_NAME,
+    VALID_EFFECT_MODES,
+    create_effect,
 )
 from ui.theme import Theme
-
-EFFECT_MODES: tuple[tuple[str, str, str], ...] = (
-    ("strips", "条切", "条切粉碎模式"),
-    ("confetti", "粒碎", "粒碎粉碎模式"),
-)
-MODE_TO_FULL_NAME: dict[str, str] = {m: full_name for m, _, full_name in EFFECT_MODES}
-VALID_EFFECT_MODES: frozenset[str] = frozenset(m for m, _, _ in EFFECT_MODES)
 
 UPPER_BOX_RADIUS: float = 8.0
 TRAY_BOX_RADIUS: float = 10.0
@@ -51,10 +43,26 @@ MAX_LABEL_LEN: int = 24
 RESET_STATUS_DELAY_MS: int = 1500
 AUTO_DOCK_DELAY_MS: int = 600
 IDLE_SLOT_REPAINT_INTERVAL_MS: int = 120
-MIN_SHRED_DURATION_MS: int = 380
-STRIP_SUSTAIN_INTERVAL_MS: int = 90
-STRIP_SUSTAIN_BATCH_COUNT: int = 8
-MAX_ACTIVE_STRIPS: int = 140
+MIN_SHRED_DURATION_MS: int = 720
+EFFECT_SUSTAIN_INTERVAL_MS: int = 120
+
+
+@dataclass
+class PaperItem:
+    path: str
+    label: str
+    y: float
+    target_y: float
+    width: float = 228.0
+    height: float = 46.0
+    shredded: bool = False
+    jitter_x: float = 0.0
+    is_small: bool = False
+    delete_finished: bool = False
+    delete_ok: bool = False
+    delete_msg: str = ""
+    start_ms: int = 0
+    finish_ready_ms: int = 0
 
 
 def _panel_gap() -> float:
@@ -75,6 +83,7 @@ class ShredderWidget(QWidget):
         self._dock_edge: str = "right"
         self._pending_dock_edge: str | None = None
         self._effect_mode: str = self._load_saved_effect_mode()
+        self._effect = create_effect(self._effect_mode)
         self._is_closing: bool = False
         self._failed_count: int = 0
         self._last_failed_msg: str = ""
@@ -98,12 +107,9 @@ class ShredderWidget(QWidget):
         self._hover_effect_mode: str | None = None
         self._pressed_effect_mode: str | None = None
         self._papers: list[PaperItem] = []
-        self._strips: list[ConfettiStrip] = []
-        self._pile = DebrisPile(columns=44, max_pile_height=42.0)
         self._status_msg: str = "拖入文件或文件夹，安全放入碎纸篓"
         self._led_color: QColor = Theme.LED_IDLE
 
-        # 粉碎模式滑块平滑过渡状态
         self._selector_thumb_x: float | None = None
         self._selector_thumb_w: float | None = None
         # noinspection PyTypeChecker
@@ -113,7 +119,7 @@ class ShredderWidget(QWidget):
         self._clock.start()
         self._last_tick_ms: int = self._clock.elapsed()
         self._last_idle_slot_repaint_ms: int = -IDLE_SLOT_REPAINT_INTERVAL_MS
-        self._last_strip_spawn_ms: int = -STRIP_SUSTAIN_INTERVAL_MS
+        self._last_effect_sustain_ms: int = -EFFECT_SUSTAIN_INTERVAL_MS
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="shredder-worker")
 
         project_root = Path(__file__).resolve().parent.parent
@@ -121,8 +127,12 @@ class ShredderWidget(QWidget):
         for rel in (
                 "main.py",
                 "ui/shredder_widget.py",
-                "ui/particles.py",
                 "ui/theme.py",
+                "ui/effects/__init__.py",
+                "ui/effects/base.py",
+                "ui/effects/gear_effect.py",
+                "ui/effects/laser_effect.py",
+                "ui/effects/ferrofluid_effect.py",
                 "core/sound.py",
                 "core/wiper.py",
         ):
@@ -131,7 +141,7 @@ class ShredderWidget(QWidget):
                 protected.add(str(candidate.resolve()))
         protected.add(str(Path(__file__).resolve()))
         self._protected_files = protected
-        self._sound = ShredSoundPlayer(self, custom_wav_path=custom_wav_path)
+        self._sound = ShredSoundPlayer(self, custom_wav_path=custom_wav_path, mode=self._effect_mode)
 
         self._timer = QTimer(self)
         self._timer.setInterval(TICK_INTERVAL_MS)
@@ -147,10 +157,10 @@ class ShredderWidget(QWidget):
         self._dock_timer.timeout.connect(self._dock_to_ball)
 
     def _load_saved_effect_mode(self) -> str:
-        saved = self._settings.value("effect_mode", "strips")
+        saved = self._settings.value("effect_mode", "gear")
         if isinstance(saved, str) and saved in VALID_EFFECT_MODES:
             return saved
-        return "strips"
+        return "gear"
 
     def _save_effect_mode(self, mode: str) -> None:
         self._settings.setValue("effect_mode", mode)
@@ -161,8 +171,10 @@ class ShredderWidget(QWidget):
             return
         self._effect_mode = mode
         self._save_effect_mode(mode)
-        self._strips.clear()
-        self._pile.clear()
+        self._effect = create_effect(mode)
+        self._sound.set_mode(mode)
+        if self._papers and not self._ball_mode:
+            self._effect.on_file_fed(self._tray_rect(), count=len(self._papers))
         if announce and not self._papers:
             mode_title = MODE_TO_FULL_NAME.get(mode, mode)
             self._schedule_idle_reset(
@@ -331,7 +343,7 @@ class ShredderWidget(QWidget):
 
         self._ball_mode = True
         self._pending_dock_edge = None
-        self._strips.clear()
+        self._effect.clear()
         self._hover_btn = None
         self._pressed_btn = None
         self._hover_effect_mode = None
@@ -383,7 +395,6 @@ class ShredderWidget(QWidget):
         else:
             self._expand_from_ball()
 
-    # 上下分体几何布局：上部主机头 + 顶部进纸槽 + 下部独立碎屑托盘
     def _head_shell_rect(self) -> QRectF:
         w = float(self.width())
         return QRectF(12.0, 10.0, w - 24.0, 256.0)
@@ -394,7 +405,6 @@ class ShredderWidget(QWidget):
         return shell.adjusted(fw, fw, -fw, -fw)
 
     def _slot_rect(self) -> QRectF:
-        """顶部水平进纸口槽位"""
         panel = self._head_inner_rect()
         return QRectF(panel.left() + 14.0, panel.top() + 8.0, panel.width() - 28.0, 26.0)
 
@@ -430,7 +440,6 @@ class ShredderWidget(QWidget):
     def _control_row_rect(self) -> QRectF:
         panel = self._head_inner_rect()
         row_top = self._lcd_rect().bottom() + _panel_gap()
-        # 增高模式长条框与选项高度，并留出底部边框空间
         max_h = max(32.0, panel.bottom() - row_top - 6.0)
         return QRectF(panel.left() + 12.0, row_top, panel.width() - 24.0, min(38.0, max_h))
 
@@ -446,7 +455,6 @@ class ShredderWidget(QWidget):
         return QRectF(row.left(), row.top(), bar_w, row.height())
 
     def _tray_shell_rect(self) -> QRectF:
-        """下部独立出纸托盘外框（略窄于主机头，带接缝间距）"""
         head = self._head_shell_rect()
         tray_w = head.width() - 24.0
         tray_left = head.center().x() - tray_w / 2.0
@@ -459,7 +467,6 @@ class ShredderWidget(QWidget):
 
     def _mode_selector_rects(self) -> list[tuple[str, QRectF]]:
         bar = self._selector_bar_rect()
-        # 上下左右内边距 pad 与选项间距 gap 保持一致；最左与最右选项紧贴左右内边距边界
         pad = 6.0
         gap = pad
         count = len(EFFECT_MODES)
@@ -772,8 +779,20 @@ class ShredderWidget(QWidget):
         painter.setPen(QPen(Theme.TRAY_BORDER, 1.2))
         painter.drawPath(tray_path)
 
-        self._pile.draw(painter, tray_rect)
-        draw_strips(painter, self._strips, tray_rect)
+        self._effect.draw(painter, tray_rect)
+
+        # 托盘玻璃视窗斜向高光层，增强立体精致感
+        painter.save()
+        painter.setClipPath(tray_path)
+        glass_path = QPainterPath()
+        glass_path.moveTo(tray_rect.left() + tray_rect.width() * 0.12, tray_rect.top())
+        glass_path.lineTo(tray_rect.left() + tray_rect.width() * 0.42, tray_rect.top())
+        glass_path.lineTo(tray_rect.left() + tray_rect.width() * 0.22, tray_rect.bottom())
+        glass_path.lineTo(tray_rect.left() - tray_rect.width() * 0.08, tray_rect.bottom())
+        glass_path.closeSubpath()
+        painter.fillPath(glass_path, QColor(255, 255, 255, 11))
+        painter.restore()
+
         return tray_rect
 
     def _update_selector_animations(self, dt: float) -> bool:
@@ -890,7 +909,7 @@ class ShredderWidget(QWidget):
         toggle_act.triggered.connect(self.toggle_mode)
         menu.addAction(toggle_act)
 
-        effect_menu = menu.addMenu("粉碎模式")
+        effect_menu = menu.addMenu("解压效果")
         group = QActionGroup(effect_menu)
         group.setExclusive(True)
         for mode_id, _, mode_label in EFFECT_MODES:
@@ -901,8 +920,8 @@ class ShredderWidget(QWidget):
             group.addAction(act)
             effect_menu.addAction(act)
 
-        clear_pile_act = QAction("清空底部碎屑堆积", self)
-        clear_pile_act.triggered.connect(self._clear_debris)
+        clear_pile_act = QAction("清空底部托盘残留", self)
+        clear_pile_act.triggered.connect(self._clear_effect)
         menu.addAction(clear_pile_act)
 
         quit_act = QAction("退出", self)
@@ -911,9 +930,8 @@ class ShredderWidget(QWidget):
 
         menu.exec(event.globalPos())
 
-    def _clear_debris(self) -> None:
-        self._strips.clear()
-        self._pile.clear()
+    def _clear_effect(self) -> None:
+        self._effect.clear()
         self.update()
 
     def _cleanup_resources(self) -> None:
@@ -1089,37 +1107,15 @@ class ShredderWidget(QWidget):
             self._reset_idle()
         self.update()
 
-    def _spawn_initial_strips_if_needed(self) -> None:
-        if self._ball_mode:
-            return
-        if len(self._strips) < 24:
-            spawn_strips_for_mode(
-                self._strips,
-                self._tray_rect(),
-                self._effect_mode,
-                count=28,
-                success=True,
-                pile=self._pile,
-            )
-            self._last_strip_spawn_ms = self._clock.elapsed()
-
-    def _sustain_strips_during_delete(self, now_ms: int) -> None:
+    def _sustain_effect_during_delete(self, now_ms: int) -> None:
         if self._ball_mode:
             return
         has_active_delete = any(not p.delete_finished for p in self._papers)
         if not has_active_delete:
             return
-        if now_ms - self._last_strip_spawn_ms >= STRIP_SUSTAIN_INTERVAL_MS:
-            self._last_strip_spawn_ms = now_ms
-            if len(self._strips) < MAX_ACTIVE_STRIPS:
-                spawn_strips_for_mode(
-                    self._strips,
-                    self._tray_rect(),
-                    self._effect_mode,
-                    count=STRIP_SUSTAIN_BATCH_COUNT,
-                    success=True,
-                    pile=self._pile,
-                )
+        if now_ms - self._last_effect_sustain_ms >= EFFECT_SUSTAIN_INTERVAL_MS:
+            self._last_effect_sustain_ms = now_ms
+            self._effect.sustain(self._tray_rect(), now_ms)
 
     def _sync_sound_state(self) -> None:
         if self._is_closing or not self._papers:
@@ -1209,7 +1205,6 @@ class ShredderWidget(QWidget):
             if len(base_name) > MAX_LABEL_LEN:
                 base_name = base_name[: MAX_LABEL_LEN - 3] + "..."
             small_flag = is_small_target(local_path)
-            # 从顶部进纸口向下吞入
             item = PaperItem(
                 path=local_path,
                 label=base_name,
@@ -1225,7 +1220,9 @@ class ShredderWidget(QWidget):
         self._led_color = Theme.LED_SHREDDING
         self._status_msg = f"正在放入文件 {len(self._papers)}"
         self._sync_sound_state()
-        self._spawn_initial_strips_if_needed()
+        self._sound.play_feed_pulse()
+        self._effect.on_file_fed(self._tray_rect(), count=added)
+        self._last_effect_sustain_ms = now_ms
         self.update()
         return True
 
@@ -1266,9 +1263,9 @@ class ShredderWidget(QWidget):
         dt = self._delta_sec()
         now_ms = self._clock.elapsed()
         anim_changed = self._update_selector_animations(dt)
-        needs_repaint = bool(self._papers or self._strips or anim_changed or self._ball_mode or self._hover_drop)
+        needs_repaint = bool(self._papers or anim_changed or self._ball_mode or self._hover_drop)
 
-        self._sustain_strips_during_delete(now_ms)
+        self._sustain_effect_during_delete(now_ms)
 
         for paper in list(self._papers):
             if not paper.shredded:
@@ -1304,7 +1301,7 @@ class ShredderWidget(QWidget):
 
         self._sync_sound_state()
 
-        if step_strips(self._strips, self._tray_rect(), dt, pile=self._pile):
+        if not self._ball_mode and self._effect.step(self._tray_rect(), dt):
             needs_repaint = True
 
         if not needs_repaint and not self._ball_mode:
@@ -1388,7 +1385,6 @@ class ShredderWidget(QWidget):
         head_shell = self._head_shell_rect()
         self._draw_head_shell(painter, head_shell)
 
-        # 1. 顶部水平进纸口
         slot_rect = self._slot_rect()
         slot_grad = QLinearGradient(0, slot_rect.top(), 0, slot_rect.bottom())
         if self._hover_drop:
@@ -1409,7 +1405,6 @@ class ShredderWidget(QWidget):
 
         tooth_top_y = slot_rect.bottom() - 5.5
         roller_h = 6.0
-        # 进度条/滚轮在 slot_rect.top() 与下方黄色短线 tooth_top_y 之间垂直居中
         roller_center_y = (slot_rect.top() + tooth_top_y) / 2.0
         roller_rect = QRectF(
             slot_rect.left() + 8.0,
@@ -1452,7 +1447,6 @@ class ShredderWidget(QWidget):
         painter.setPen(QPen(Theme.FRAME_HOVER_BORDER if self._hover_drop else Theme.SLOT_LIP, 1.25))
         painter.drawPath(slot_path)
 
-        # 2. 顶栏状态灯 + 机型编号 + 模式切换/关闭按钮
         led_center, mode_rect, close_rect = self._header_geometry()
         self._draw_top_led(painter, led_center, radius=_led_radius())
 
@@ -1486,7 +1480,6 @@ class ShredderWidget(QWidget):
         )
         self._draw_close_icon(painter, close_rect, pressed=(self._pressed_btn == "close"))
 
-        # 3. 状态信息屏
         lcd_rect = self._lcd_rect()
         lcd_grad = QLinearGradient(0, lcd_rect.top(), 0, lcd_rect.bottom())
         lcd_grad.setColorAt(0.0, Theme.LCD_TOP)
@@ -1510,11 +1503,9 @@ class ShredderWidget(QWidget):
         painter.drawPath(lcd_path)
         self._draw_lcd_status(painter, lcd_rect)
 
-        # 4. 模式选择器 + 右侧“选文件”按钮
         self._draw_surface_effect_selector(painter)
         self._draw_pick_button(painter, self._pick_btn_rect())
 
-        # 5. 顶部进纸口向下吞入的纸张卡片动画
         painter.save()
         feed_clip = QRectF(slot_rect.left(), 0.0, slot_rect.width(), slot_rect.height() + 26.0)
         painter.setClipRect(feed_clip)
@@ -1556,5 +1547,4 @@ class ShredderWidget(QWidget):
                 )
         painter.restore()
 
-        # 6. 下部独立碎屑托盘与堆积层
         self._draw_lower_tray(painter)

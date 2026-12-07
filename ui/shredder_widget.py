@@ -170,13 +170,14 @@ class ShredderWidget(QWidget):
         self._settings.sync()
 
     def set_effect_mode(self, mode: str, announce: bool = True) -> None:
-        if mode not in VALID_EFFECT_MODES or mode == self._effect_mode:
+        if mode not in VALID_EFFECT_MODES or mode == self._effect_mode or self._is_closing:
             return
         self._effect_mode = mode
         self._save_effect_mode(mode)
         self._effect = create_effect(mode)
         self._sound.set_mode(mode)
-        if self._papers and not self._ball_mode:
+        self._sound.play_switch_click(mode=mode)
+        if self._has_active_shredding() and not self._ball_mode:
             self._effect.on_file_fed(self._tray_rect(), count=len(self._papers))
         if announce and not self._papers:
             mode_title = MODE_TO_FULL_NAME.get(mode, mode)
@@ -185,6 +186,9 @@ class ShredderWidget(QWidget):
                 led_color=Theme.LED_IDLE,
             )
         self.update()
+
+    def _has_active_shredding(self) -> bool:
+        return any(paper.shredded and not paper.delete_finished for paper in self._papers)
 
     def _delta_sec(self) -> float:
         now = self._clock.elapsed()
@@ -777,7 +781,6 @@ class ShredderWidget(QWidget):
 
         self._effect.draw(painter, tray_rect)
 
-        # 连体机身贯穿斜向玻璃高光层
         painter.save()
         painter.setClipPath(body_path)
         body_rect = self._body_shell_rect()
@@ -1099,8 +1102,7 @@ class ShredderWidget(QWidget):
     def _sustain_effect_during_delete(self, now_ms: int) -> None:
         if self._ball_mode:
             return
-        has_active_delete = any(not p.delete_finished for p in self._papers)
-        if not has_active_delete:
+        if not self._has_active_shredding():
             return
         if now_ms - self._last_effect_sustain_ms >= EFFECT_SUSTAIN_INTERVAL_MS:
             self._last_effect_sustain_ms = now_ms
@@ -1211,8 +1213,6 @@ class ShredderWidget(QWidget):
         self._status_msg = f"正在放入文件 {len(self._papers)}"
         self._sync_sound_state()
         self._sound.play_feed_pulse()
-        self._effect.on_file_fed(self._tray_rect(), count=added)
-        self._last_effect_sustain_ms = now_ms
         self.update()
         return True
 
@@ -1270,6 +1270,9 @@ class ShredderWidget(QWidget):
 
                 if paper.y >= paper.target_y:
                     paper.shredded = True
+                    if not self._ball_mode:
+                        self._effect.on_file_fed(self._tray_rect(), count=1)
+                        self._last_effect_sustain_ms = now_ms
                     future = self._executor.submit(
                         secure_delete_target,
                         paper.path,

@@ -97,6 +97,56 @@ def _build_feed_pulse_wav_bytes(mode: str = "gear", pitch_scale: float = 1.0, sa
     return buf.getvalue()
 
 
+def _build_switch_click_wav_bytes(mode: str = "gear", pitch_scale: float = 1.0, sample_rate: int = 22050) -> bytes:
+    """合成短促清脆且响亮的模式切换“咔”声（极快起音 + 陡峭衰减 + 清脆卡扣瞬态）"""
+    duration_sec = 0.032
+    num_samples = max(1, int(duration_sec * sample_rate))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+
+        frames = bytearray()
+        lp = 0.0
+        hp_prev_in = 0.0
+        hp_prev_out = 0.0
+        phase_main = 0.0
+        phase_over = 0.0
+
+        base_freq = 1180.0 if mode == "gear" else (980.0 if mode == "laser" else 780.0)
+        freq = base_freq * pitch_scale
+
+        for i in range(num_samples):
+            norm_t = i / max(1, num_samples - 1)
+            # 极短促包络：前 2.5% 快速起音，随后陡峭指数衰减，保证短促响亮无拖尾
+            attack = min(1.0, norm_t / 0.025)
+            decay = math.exp(-12.5 * norm_t)
+            env = attack * decay
+
+            noise = random.uniform(-1.0, 1.0)
+            # 较高截止的高通滤去沉闷低频，保留清脆机械卡扣颗粒感
+            hp = 0.78 * (hp_prev_out + noise - hp_prev_in)
+            hp_prev_in = noise
+            hp_prev_out = hp
+            lp = 0.32 * lp + 0.68 * hp
+
+            inst_freq = freq * (1.0 + 0.14 * (1.0 - norm_t))
+            phase_main += 2.0 * math.pi * inst_freq / sample_rate
+            phase_over += 2.0 * math.pi * (inst_freq * 2.15) / sample_rate
+
+            # 极短头段加入清脆泛音脉冲，增强“咔”的明亮感
+            over_env = math.exp(-24.0 * norm_t)
+            snap_tone = math.sin(phase_main) * 0.55 + math.sin(phase_over) * 0.32 * over_env
+
+            raw = (lp * 0.95 + snap_tone) * env * 0.92
+            sample = max(-1.0, min(1.0, raw))
+            frames.extend(struct.pack("<h", int(sample * 32767)))
+
+        wf.writeframes(bytes(frames))
+    return buf.getvalue()
+
+
 def build_shred_wav_bytes(duration_sec: float = 1.2, sample_rate: int = 22050) -> bytes:
     return build_soothing_wav_bytes(mode="gear", duration_sec=duration_sec, sample_rate=sample_rate)
 
@@ -113,6 +163,7 @@ class ShredSoundPlayer:
         self._mode = mode
         self._temp_path: str | None = None
         self._pulse_temp_path: str | None = None
+        self._click_temp_path: str | None = None
         self._stale_temp_paths: list[str] = []
 
         self._effect = QSoundEffect(parent)
@@ -122,6 +173,10 @@ class ShredSoundPlayer:
         self._pulse = QSoundEffect(parent)
         self._pulse.setLoopCount(1)
         self._pulse.setVolume(0.32)
+
+        self._click = QSoundEffect(parent)
+        self._click.setLoopCount(1)
+        self._click.setVolume(0.42)
 
         self._load_source(mode=mode)
 
@@ -152,6 +207,8 @@ class ShredSoundPlayer:
         self._temp_path = None
         self._remove_file_quietly(self._pulse_temp_path)
         self._pulse_temp_path = None
+        self._remove_file_quietly(self._click_temp_path)
+        self._click_temp_path = None
         self._flush_stale_temps()
 
     def _load_source(self, mode: str) -> None:
@@ -198,6 +255,23 @@ class ShredSoundPlayer:
         except RuntimeError:
             pass
 
+    def play_switch_click(self, mode: str | None = None) -> None:
+        target_mode = mode or self._mode
+        try:
+            self._remove_file_quietly(self._click_temp_path)
+            self._click_temp_path = None
+            self._flush_stale_temps()
+            pitch = random.uniform(0.95, 1.05)
+            tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+            tmp.write(_build_switch_click_wav_bytes(mode=target_mode, pitch_scale=pitch))
+            tmp.flush()
+            tmp.close()
+            self._click_temp_path = tmp.name
+            self._click.setSource(QUrl.fromLocalFile(tmp.name))
+            self._click.play()
+        except RuntimeError:
+            pass
+
     def set_mode(self, mode: str) -> None:
         if mode == self._mode and self._effect.source().isValid():
             return
@@ -216,8 +290,10 @@ class ShredSoundPlayer:
         try:
             self.stop()
             self._pulse.stop()
+            self._click.stop()
             self._effect.setSource(QUrl())
             self._pulse.setSource(QUrl())
+            self._click.setSource(QUrl())
         except RuntimeError:
             pass
         self._cleanup_temp_file()

@@ -389,6 +389,7 @@ class ShredderWidget(QWidget):
         desired_y = int(ball_center.y() - self.height() / 2.0)
         x, y = self._snap_window_to_edge(desired_x, desired_y, threshold=0, anchor_global=ball_center)
         self.move(x, y)
+        self.updateGeometry()
         self.update()
 
     def toggle_mode(self) -> None:
@@ -1143,9 +1144,11 @@ class ShredderWidget(QWidget):
                 status_text=summary,
                 led_color=Theme.LED_IDLE,
             )
-            if self._auto_dock_after_shred:
+            if self._auto_dock_after_shred and not self._ball_mode:
                 self._auto_dock_after_shred = False
                 self._dock_timer.start(AUTO_DOCK_DELAY_MS)
+            else:
+                self._auto_dock_after_shred = False
         else:
             self._status_msg = f"正在放入文件 {remaining_count}"
 
@@ -1188,6 +1191,8 @@ class ShredderWidget(QWidget):
         if self._ball_mode:
             self._auto_dock_after_shred = True
             self._expand_from_ball()
+        else:
+            self._dock_timer.stop()
 
         slot_rect = self._slot_rect()
         now_ms = self._clock.elapsed()
@@ -1455,7 +1460,7 @@ class ShredderWidget(QWidget):
                 mode_rect.height(),
             ),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            "S-01 · SHREDDER",
+            "SHREDDER",
         )
 
         self._draw_top_button_base(

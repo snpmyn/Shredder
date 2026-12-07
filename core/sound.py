@@ -152,6 +152,8 @@ def build_shred_wav_bytes(duration_sec: float = 1.2, sample_rate: int = 22050) -
 
 
 class ShredSoundPlayer:
+    _PITCH_BUCKETS: tuple[float, ...] = (0.94, 0.98, 1.0, 1.02, 1.06)
+
     def __init__(
             self,
             parent: QWidget,
@@ -161,10 +163,10 @@ class ShredSoundPlayer:
         self._parent = parent
         self._custom_wav_path = custom_wav_path
         self._mode = mode
-        self._temp_path: str | None = None
-        self._pulse_temp_path: str | None = None
-        self._click_temp_path: str | None = None
-        self._stale_temp_paths: list[str] = []
+        self._ambient_cache: dict[str, str] = {}
+        self._pulse_cache: dict[tuple[str, float], str] = {}
+        self._click_cache: dict[tuple[str, float], str] = {}
+        self._all_temp_paths: list[str] = []
 
         self._effect = QSoundEffect(parent)
         self._effect.setLoopCount(-1)
@@ -180,77 +182,82 @@ class ShredSoundPlayer:
 
         self._load_source(mode=mode)
 
-    def _remove_file_quietly(self, path: str | None) -> None:
-        if not path:
-            return
+    def _write_temp_wav(self, wav_bytes: bytes) -> str:
+        tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
         try:
-            if os.path.exists(path):
-                os.remove(path)
-        except OSError:
-            if path not in self._stale_temp_paths:
-                self._stale_temp_paths.append(path)
+            tmp.write(wav_bytes)
+            tmp.flush()
+        finally:
+            tmp.close()
+        self._all_temp_paths.append(tmp.name)
+        return tmp.name
 
-    def _flush_stale_temps(self) -> None:
-        if not self._stale_temp_paths:
-            return
-        remaining: list[str] = []
-        for p in self._stale_temp_paths:
+    def _get_ambient_path(self, mode: str) -> str:
+        if self._custom_wav_path and os.path.isfile(self._custom_wav_path):
+            return self._custom_wav_path
+        cached = self._ambient_cache.get(mode)
+        if cached and os.path.isfile(cached):
+            return cached
+        path = self._write_temp_wav(build_soothing_wav_bytes(mode=mode, duration_sec=1.2))
+        self._ambient_cache[mode] = path
+        return path
+
+    def _get_pulse_path(self, mode: str, pitch_scale: float) -> str:
+        key = (mode, pitch_scale)
+        cached = self._pulse_cache.get(key)
+        if cached and os.path.isfile(cached):
+            return cached
+        path = self._write_temp_wav(_build_feed_pulse_wav_bytes(mode=mode, pitch_scale=pitch_scale))
+        self._pulse_cache[key] = path
+        return path
+
+    def _get_click_path(self, mode: str, pitch_scale: float) -> str:
+        key = (mode, pitch_scale)
+        cached = self._click_cache.get(key)
+        if cached and os.path.isfile(cached):
+            return cached
+        path = self._write_temp_wav(_build_switch_click_wav_bytes(mode=mode, pitch_scale=pitch_scale))
+        self._click_cache[key] = path
+        return path
+
+    def _cleanup_temp_files(self) -> None:
+        for p in self._all_temp_paths:
+            if not p:
+                continue
             try:
                 if os.path.exists(p):
                     os.remove(p)
             except OSError:
-                remaining.append(p)
-        self._stale_temp_paths = remaining
-
-    def _cleanup_temp_file(self) -> None:
-        self._remove_file_quietly(self._temp_path)
-        self._temp_path = None
-        self._remove_file_quietly(self._pulse_temp_path)
-        self._pulse_temp_path = None
-        self._remove_file_quietly(self._click_temp_path)
-        self._click_temp_path = None
-        self._flush_stale_temps()
+                pass
+        self._all_temp_paths.clear()
+        self._ambient_cache.clear()
+        self._pulse_cache.clear()
+        self._click_cache.clear()
 
     def _load_source(self, mode: str) -> None:
         was_playing = False
         try:
             was_playing = self._effect.isPlaying()
-            if was_playing:
-                self._effect.stop()
+            self._effect.stop()
+            self._effect.setSource(QUrl())
         except RuntimeError:
             pass
 
-        self._remove_file_quietly(self._temp_path)
-        self._temp_path = None
-        self._flush_stale_temps()
-
-        if self._custom_wav_path and os.path.isfile(self._custom_wav_path):
-            wav_source_path = self._custom_wav_path
-        else:
-            tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-            tmp.write(build_soothing_wav_bytes(mode=mode, duration_sec=1.2))
-            tmp.flush()
-            tmp.close()
-            self._temp_path = tmp.name
-            wav_source_path = tmp.name
-
-        self._effect.setSource(QUrl.fromLocalFile(wav_source_path))
-        self._effect.setVolume(0.30 if mode == "laser" else 0.36)
-        if was_playing:
-            self._effect.play()
+        wav_source_path = self._get_ambient_path(mode)
+        try:
+            self._effect.setSource(QUrl.fromLocalFile(wav_source_path))
+            self._effect.setVolume(0.30 if mode == "laser" else 0.36)
+            if was_playing:
+                self._effect.play()
+        except RuntimeError:
+            pass
 
     def play_feed_pulse(self) -> None:
         try:
-            self._remove_file_quietly(self._pulse_temp_path)
-            self._pulse_temp_path = None
-            self._flush_stale_temps()
-            pitch = random.uniform(0.92, 1.08)
-            tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-            tmp.write(_build_feed_pulse_wav_bytes(mode=self._mode, pitch_scale=pitch))
-            tmp.flush()
-            tmp.close()
-            self._pulse_temp_path = tmp.name
-            self._pulse.setSource(QUrl.fromLocalFile(tmp.name))
+            pitch = random.choice(self._PITCH_BUCKETS)
+            wav_path = self._get_pulse_path(self._mode, pitch)
+            self._pulse.stop()
+            self._pulse.setSource(QUrl.fromLocalFile(wav_path))
             self._pulse.play()
         except RuntimeError:
             pass
@@ -258,16 +265,10 @@ class ShredSoundPlayer:
     def play_switch_click(self, mode: str | None = None) -> None:
         target_mode = mode or self._mode
         try:
-            self._remove_file_quietly(self._click_temp_path)
-            self._click_temp_path = None
-            self._flush_stale_temps()
-            pitch = random.uniform(0.95, 1.05)
-            tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-            tmp.write(_build_switch_click_wav_bytes(mode=target_mode, pitch_scale=pitch))
-            tmp.flush()
-            tmp.close()
-            self._click_temp_path = tmp.name
-            self._click.setSource(QUrl.fromLocalFile(tmp.name))
+            pitch = random.choice(self._PITCH_BUCKETS)
+            wav_path = self._get_click_path(target_mode, pitch)
+            self._click.stop()
+            self._click.setSource(QUrl.fromLocalFile(wav_path))
             self._click.play()
         except RuntimeError:
             pass
@@ -279,12 +280,18 @@ class ShredSoundPlayer:
         self._load_source(mode=mode)
 
     def start(self) -> None:
-        if not self._effect.isPlaying():
-            self._effect.play()
+        try:
+            if not self._effect.isPlaying():
+                self._effect.play()
+        except RuntimeError:
+            pass
 
     def stop(self) -> None:
-        if self._effect.isPlaying():
-            self._effect.stop()
+        try:
+            if self._effect.isPlaying():
+                self._effect.stop()
+        except RuntimeError:
+            pass
 
     def cleanup(self) -> None:
         try:
@@ -296,4 +303,4 @@ class ShredSoundPlayer:
             self._click.setSource(QUrl())
         except RuntimeError:
             pass
-        self._cleanup_temp_file()
+        self._cleanup_temp_files()

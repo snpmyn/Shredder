@@ -46,6 +46,13 @@ def _handle_remove_readonly(func, path, _exc_info) -> None:
         pass
 
 
+def _safe_realpath(path: str) -> str:
+    try:
+        return os.path.realpath(path)
+    except OSError:
+        return os.path.abspath(path)
+
+
 def _is_root_path(abs_path: str) -> bool:
     drive, tail = os.path.splitdrive(abs_path)
     if tail in ("", "/", "\\"):
@@ -79,16 +86,27 @@ def _build_protected_norm(protected_files: set[str] | None) -> set[str]:
         for pf in protected_files:
             if pf:
                 protected_norm.add(os.path.normcase(os.path.abspath(pf)))
-                protected_norm.add(os.path.normcase(os.path.realpath(pf)))
+                protected_norm.add(os.path.normcase(_safe_realpath(pf)))
     return protected_norm
 
 
 def _is_protected_path(abs_path: str, protected_norm: set[str]) -> bool:
     if not protected_norm:
         return False
-    cur_norm = os.path.normcase(abs_path)
-    real_norm = os.path.normcase(os.path.realpath(abs_path))
+    cur_norm = os.path.normcase(os.path.abspath(abs_path))
+    real_norm = os.path.normcase(_safe_realpath(abs_path))
     return cur_norm in protected_norm or real_norm in protected_norm
+
+
+def _has_blocked_descendant(dir_path: str, protected_norm: set[str]) -> tuple[bool, str]:
+    for root, dirs, files in os.walk(dir_path):
+        for name in files + dirs:
+            p = os.path.join(root, name)
+            if _is_protected_path(p, protected_norm):
+                return True, "包含受保护的运行文件"
+            if os.path.islink(p) and _is_dangerous_system_path(_safe_realpath(p)):
+                return True, "包含指向受保护目录的链接"
+    return False, ""
 
 
 def is_safe_target(target_path: str, protected_files: set[str] | None = None) -> tuple[bool, str]:
@@ -97,6 +115,8 @@ def is_safe_target(target_path: str, protected_files: set[str] | None = None) ->
 
     abs_path = os.path.abspath(target_path)
     is_link = os.path.islink(abs_path)
+    if not os.path.lexists(abs_path):
+        return False, "目标不存在"
     if not os.path.exists(abs_path) and not is_link:
         return False, "目标不存在"
 
@@ -107,8 +127,16 @@ def is_safe_target(target_path: str, protected_files: set[str] | None = None) ->
     if _is_protected_path(abs_path, protected_norm):
         return False, "受保护的运行文件"
 
-    if is_link and _is_dangerous_system_path(os.path.realpath(abs_path)):
+    real_target = _safe_realpath(abs_path)
+    if _is_dangerous_system_path(real_target):
         return False, "链接指向受保护目录"
+    if is_link and real_target in protected_norm:
+        return False, "链接指向受保护文件"
+
+    if os.path.isdir(abs_path) and not is_link:
+        blocked, reason = _has_blocked_descendant(abs_path, protected_norm)
+        if blocked:
+            return False, reason
 
     return True, ""
 
@@ -156,6 +184,19 @@ def is_small_target(target_path: str, threshold_bytes: int = SMALL_FILE_THRESHOL
     return False
 
 
+def _restore_or_cleanup_renamed(renamed_path: str, original_path: str) -> None:
+    if not os.path.lexists(renamed_path):
+        return
+    try:
+        os.replace(renamed_path, original_path)
+    except OSError:
+        _make_writable(renamed_path)
+        try:
+            os.remove(renamed_path)
+        except OSError:
+            pass
+
+
 def secure_delete_file(file_path: str, max_overwrite_bytes: int | None = None) -> bool:
     """覆写文件内容 + 随机改名 + 绕过回收站彻底删除"""
     if os.path.islink(file_path):
@@ -201,11 +242,8 @@ def secure_delete_file(file_path: str, max_overwrite_bytes: int | None = None) -
         os.remove(renamed_path)
         return not os.path.lexists(file_path) and not os.path.lexists(renamed_path)
     except OSError:
-        if renamed_ok and os.path.lexists(renamed_path):
-            try:
-                os.replace(renamed_path, file_path)
-            except OSError:
-                pass
+        if renamed_ok:
+            _restore_or_cleanup_renamed(renamed_path, file_path)
         return False
 
 
@@ -234,7 +272,7 @@ def secure_delete_target(
                     if _is_protected_path(p, protected_norm):
                         failed_files += 1
                         continue
-                    if os.path.islink(p) and _is_dangerous_system_path(os.path.realpath(p)):
+                    if os.path.islink(p) and _is_dangerous_system_path(_safe_realpath(p)):
                         failed_files += 1
                         continue
                     if not secure_delete_file(p):
@@ -246,7 +284,7 @@ def secure_delete_target(
                 if _is_protected_path(d, protected_norm):
                     failed_files += 1
                     continue
-                if os.path.islink(d) and _is_dangerous_system_path(os.path.realpath(d)):
+                if os.path.islink(d) and _is_dangerous_system_path(_safe_realpath(d)):
                     failed_files += 1
                     continue
                 _make_writable(d)
@@ -257,6 +295,8 @@ def secure_delete_target(
                         os.rmdir(d)
                 except OSError:
                     shutil.rmtree(d, onerror=_handle_remove_readonly)
+                    if os.path.lexists(d):
+                        failed_files += 1
 
         if failed_files == 0:
             _make_writable(abs_path)

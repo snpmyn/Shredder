@@ -11,8 +11,12 @@ from PySide6.QtMultimedia import QSoundEffect
 from PySide6.QtWidgets import QWidget
 
 
-def build_shred_wav_bytes(duration_sec: float = 0.72, sample_rate: int = 22050) -> bytes:
-    """合成干净的齿轮咬合与纸张碎裂音效 WAV（无尾音啸叫）"""
+def build_soothing_wav_bytes(
+        mode: str = "gear",
+        duration_sec: float = 1.2,
+        sample_rate: int = 22050,
+) -> bytes:
+    """合成舒缓解压底噪 WAV（齿轮微动 / 光束热流 / 磁流低频共振，无尖锐高频啸叫）"""
     num_samples = int(duration_sec * sample_rate)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
@@ -21,69 +25,167 @@ def build_shred_wav_bytes(duration_sec: float = 0.72, sample_rate: int = 22050) 
         wf.setframerate(sample_rate)
 
         frames = bytearray()
-        lp_noise = 0.0
-        hp_noise = 0.0
-        motor_phase = 0.0
-        tooth_phase = 0.0
+        lp1 = 0.0
+        lp2 = 0.0
+        phase = 0.0
 
         for i in range(num_samples):
             t = i / sample_rate
-            progress = i / max(1, num_samples - 1)
+            fade_in = min(1.0, t / 0.08)
+            fade_out = min(1.0, (duration_sec - t) / 0.08)
+            env = max(0.0, min(1.0, fade_in * fade_out))
 
-            # 起音快、收尾平滑衰减，避免尾部突兀发尖
-            attack = min(1.0, t / 0.025)
-            release = ((1.0 - progress) / 0.16) ** 1.6 if progress > 0.84 else 1.0
-            env = max(0.0, min(1.0, attack * release))
-
-            # 纸张撕裂颗粒感（带节奏的碎裂脉冲）
-            rip_envelope = 0.35 + 0.65 * (
-                    abs(math.sin(2.0 * math.pi * 20.0 * t)) ** 0.7
-            )
             white = random.uniform(-1.0, 1.0)
-            lp_noise = 0.78 * lp_noise + 0.22 * white
-            band_paper = (white - lp_noise) * rip_envelope
+            lp1 = 0.85 * lp1 + 0.15 * white
+            lp2 = 0.80 * lp2 + 0.20 * lp1
 
-            # 轻微高频沙沙声，做平滑高通滤除极低频浑浊
-            hp_noise = 0.88 * hp_noise + 0.12 * band_paper
-            crisp_shred = band_paper - hp_noise
+            if mode == "laser":
+                # 温和热流底噪 + 极轻壁炉微起伏
+                warmth = 0.82 + 0.18 * math.sin(2.0 * math.pi * 1.7 * t)
+                raw = (lp1 - lp2 * 0.4) * 1.35 * warmth
+                gain = 0.30
+            elif mode == "ferrofluid":
+                # 深沉磁流低频共振 + 极软液面微动
+                phase += 2.0 * math.pi * 42.0 / sample_rate
+                hum = 0.14 * math.sin(phase)
+                raw = hum + lp2 * 0.95
+                gain = 0.34
+            else:
+                # 齿轮微动：温暖低频轴转 + 柔和纤维滑擦
+                phase += 2.0 * math.pi * 54.0 / sample_rate
+                hum = 0.12 * math.sin(phase)
+                rub = (lp1 - lp2) * 0.72
+                raw = hum + rub
+                gain = 0.34
 
-            # 稍慢的稳定马达底噪 + 规则齿轮齿频
-            motor_freq = 62.0
-            motor_phase += 2.0 * math.pi * motor_freq / sample_rate
-            motor_hum = 0.22 * math.sin(motor_phase) + 0.08 * math.sin(2.0 * motor_phase)
-
-            tooth_freq = 265.0
-            tooth_phase += 2.0 * math.pi * tooth_freq / sample_rate
-            tooth_click = 0.09 * math.sin(tooth_phase) * (0.5 + 0.5 * math.sin(2.0 * math.pi * 15.0 * t))
-
-            sample = (0.58 * crisp_shred + motor_hum + tooth_click) * env * 0.72
-            sample = max(-1.0, min(1.0, sample))
+            sample = max(-1.0, min(1.0, raw * env * gain))
             frames.extend(struct.pack("<h", int(sample * 32767)))
 
         wf.writeframes(bytes(frames))
     return buf.getvalue()
 
 
-class ShredSoundPlayer:
-    def __init__(self, parent: QWidget, custom_wav_path: str | None = None) -> None:
-        self._temp_path: str | None = None
-        wav_source_path: str
+def _build_feed_pulse_wav_bytes(mode: str = "gear", pitch_scale: float = 1.0, sample_rate: int = 22050) -> bytes:
+    """合成单次吞纸解压瞬态音效（清脆克制，带音高随机微调）"""
+    duration_sec = 0.085
+    num_samples = int(duration_sec * sample_rate)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
 
-        if custom_wav_path and os.path.isfile(custom_wav_path):
-            wav_source_path = custom_wav_path
+        frames = bytearray()
+        lp = 0.0
+        phase = 0.0
+        freq = (320.0 if mode == "gear" else (210.0 if mode == "laser" else 135.0)) * pitch_scale
+
+        for i in range(num_samples):
+            t = i / sample_rate
+            norm_t = t / duration_sec
+            # 快速起音、指数衰减，避免爆音
+            env = math.sin(min(1.0, norm_t / 0.15) * (math.pi * 0.5)) * math.exp(-4.5 * norm_t)
+            noise = random.uniform(-1.0, 1.0)
+            lp = 0.72 * lp + 0.28 * noise
+            phase += 2.0 * math.pi * freq / sample_rate
+            tone = math.sin(phase) * 0.35
+            raw = (lp * 0.9 + tone) * env * 0.42
+            sample = max(-1.0, min(1.0, raw))
+            frames.extend(struct.pack("<h", int(sample * 32767)))
+
+        wf.writeframes(bytes(frames))
+    return buf.getvalue()
+
+
+def build_shred_wav_bytes(duration_sec: float = 1.2, sample_rate: int = 22050) -> bytes:
+    return build_soothing_wav_bytes(mode="gear", duration_sec=duration_sec, sample_rate=sample_rate)
+
+
+class ShredSoundPlayer:
+    def __init__(
+            self,
+            parent: QWidget,
+            custom_wav_path: str | None = None,
+            mode: str = "gear",
+    ) -> None:
+        self._parent = parent
+        self._custom_wav_path = custom_wav_path
+        self._mode = mode
+        self._temp_path: str | None = None
+        self._pulse_temp_path: str | None = None
+
+        self._effect = QSoundEffect(parent)
+        self._effect.setLoopCount(-1)
+        self._effect.setVolume(0.36)
+
+        self._pulse = QSoundEffect(parent)
+        self._pulse.setLoopCount(1)
+        self._pulse.setVolume(0.32)
+
+        self._load_source(mode=mode)
+
+    @staticmethod
+    def _remove_file_quietly(path: str | None) -> None:
+        if path:
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except OSError:
+                pass
+
+    def _cleanup_temp_file(self) -> None:
+        self._remove_file_quietly(self._temp_path)
+        self._temp_path = None
+        self._remove_file_quietly(self._pulse_temp_path)
+        self._pulse_temp_path = None
+
+    def _load_source(self, mode: str) -> None:
+        was_playing = False
+        try:
+            was_playing = self._effect.isPlaying()
+            if was_playing:
+                self._effect.stop()
+        except RuntimeError:
+            pass
+
+        self._remove_file_quietly(self._temp_path)
+        self._temp_path = None
+
+        if self._custom_wav_path and os.path.isfile(self._custom_wav_path):
+            wav_source_path = self._custom_wav_path
         else:
             tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-            tmp.write(build_shred_wav_bytes(duration_sec=0.72))
+            tmp.write(build_soothing_wav_bytes(mode=mode, duration_sec=1.2))
             tmp.flush()
             tmp.close()
             self._temp_path = tmp.name
-            assert self._temp_path is not None
-            wav_source_path = self._temp_path
+            wav_source_path = tmp.name
 
-        self._effect = QSoundEffect(parent)
         self._effect.setSource(QUrl.fromLocalFile(wav_source_path))
-        self._effect.setLoopCount(-1)
-        self._effect.setVolume(0.75)
+        self._effect.setVolume(0.30 if mode == "laser" else 0.36)
+        if was_playing:
+            self._effect.play()
+
+    def play_feed_pulse(self) -> None:
+        try:
+            self._remove_file_quietly(self._pulse_temp_path)
+            self._pulse_temp_path = None
+            pitch = random.uniform(0.92, 1.08)
+            tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+            tmp.write(_build_feed_pulse_wav_bytes(mode=self._mode, pitch_scale=pitch))
+            tmp.flush()
+            tmp.close()
+            self._pulse_temp_path = tmp.name
+            self._pulse.setSource(QUrl.fromLocalFile(tmp.name))
+            self._pulse.play()
+        except RuntimeError:
+            pass
+
+    def set_mode(self, mode: str) -> None:
+        if mode == self._mode and self._effect.source().isValid():
+            return
+        self._mode = mode
+        self._load_source(mode=mode)
 
     def start(self) -> None:
         if not self._effect.isPlaying():
@@ -96,14 +198,9 @@ class ShredSoundPlayer:
     def cleanup(self) -> None:
         try:
             self.stop()
+            self._pulse.stop()
             self._effect.setSource(QUrl())
+            self._pulse.setSource(QUrl())
         except RuntimeError:
             pass
-        if self._temp_path:
-            try:
-                if os.path.exists(self._temp_path):
-                    os.remove(self._temp_path)
-            except OSError:
-                pass
-            finally:
-                self._temp_path = None
+        self._cleanup_temp_file()

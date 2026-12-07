@@ -747,11 +747,6 @@ class ShredderWidget(QWidget):
         painter.setPen(QPen(QColor("#0B0C0F"), 1.25))
         painter.drawPath(panel_path)
 
-        # 上下舱体过渡衔接线，体现连体机身的整体性
-        seam_y = self._head_shell_rect().bottom()
-        painter.setPen(QPen(QColor(255, 255, 255, 16), 1.0))
-        painter.drawLine(QPointF(body.left() + 16.0, seam_y), QPointF(body.right() - 16.0, seam_y))
-
         painter.restore()
 
         highlight_border = self._hover_drop or (self._pending_dock_edge is not None)
@@ -771,7 +766,9 @@ class ShredderWidget(QWidget):
         painter.fillPath(shell_path, shell_grad)
 
         highlight_border = self._hover_drop or bool(self._papers)
-        painter.setPen(QPen(Theme.FRAME_HOVER_BORDER if highlight_border else Theme.FRAME_BORDER, 1.2))
+        subtle_shell_border = QColor(Theme.FRAME_BORDER)
+        subtle_shell_border.setAlpha(90)
+        painter.setPen(QPen(Theme.FRAME_HOVER_BORDER if highlight_border else subtle_shell_border, 1.0))
         painter.drawPath(shell_path)
 
         tray_rect = self._tray_rect()
@@ -791,7 +788,9 @@ class ShredderWidget(QWidget):
         painter.fillRect(QRectF(tray_rect.left(), tray_rect.top(), tray_rect.width(), 16), top_shadow)
         painter.restore()
 
-        painter.setPen(QPen(Theme.TRAY_BORDER, 1.2))
+        subtle_tray_border = QColor(Theme.TRAY_BORDER)
+        subtle_tray_border.setAlpha(140)
+        painter.setPen(QPen(subtle_tray_border, 1.0))
         painter.drawPath(tray_path)
 
         self._effect.draw(painter, tray_rect)

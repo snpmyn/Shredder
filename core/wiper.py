@@ -131,15 +131,6 @@ def can_delete_target(target_path: str, protected_files: set[str] | None = None)
         return True, ""
 
     if os.path.isfile(abs_path):
-        if not os.access(abs_path, os.W_OK):
-            return False, "文件只读或无写权限"
-        try:
-            with open(abs_path, "r+b"):
-                pass
-        except PermissionError:
-            return False, "文件正被占用或无权限"
-        except OSError as exc:
-            return False, f"文件无法访问({exc.strerror or 'I/O错误'})"
         return True, ""
 
     if os.path.isdir(abs_path):
@@ -235,22 +226,28 @@ def secure_delete_target(
         return False, "文件被占用或无权限"
 
     if os.path.isdir(abs_path):
-        skipped_count = 0
+        failed_files = 0
         for root, dirs, files in os.walk(abs_path, topdown=False):
             for name in files:
                 p = os.path.join(root, name)
                 if os.path.lexists(p):
                     if _is_protected_path(p, protected_norm):
-                        skipped_count += 1
+                        failed_files += 1
+                        continue
+                    if os.path.islink(p) and _is_dangerous_system_path(os.path.realpath(p)):
+                        failed_files += 1
                         continue
                     if not secure_delete_file(p):
-                        skipped_count += 1
+                        failed_files += 1
             for name in dirs:
                 d = os.path.join(root, name)
                 if not os.path.lexists(d):
                     continue
                 if _is_protected_path(d, protected_norm):
-                    skipped_count += 1
+                    failed_files += 1
+                    continue
+                if os.path.islink(d) and _is_dangerous_system_path(os.path.realpath(d)):
+                    failed_files += 1
                     continue
                 _make_writable(d)
                 try:
@@ -260,10 +257,8 @@ def secure_delete_target(
                         os.rmdir(d)
                 except OSError:
                     shutil.rmtree(d, onerror=_handle_remove_readonly)
-                if os.path.lexists(d):
-                    skipped_count += 1
 
-        if skipped_count == 0:
+        if failed_files == 0:
             _make_writable(abs_path)
             try:
                 if os.path.islink(abs_path):
@@ -273,10 +268,10 @@ def secure_delete_target(
             except OSError:
                 shutil.rmtree(abs_path, onerror=_handle_remove_readonly)
 
-        if not os.path.lexists(abs_path) and skipped_count == 0:
+        if not os.path.lexists(abs_path) and failed_files == 0:
             return True, "文件夹已彻底粉碎"
-        if skipped_count > 0:
-            return False, f"部分保留 / 跳过 {skipped_count} 项"
+        if failed_files > 0:
+            return False, f"部分跳过 {failed_files} 项"
         return False, "文件夹未能完全移除"
 
     return False, "不支持的目标类型"

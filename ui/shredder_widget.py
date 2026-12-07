@@ -1135,7 +1135,8 @@ class ShredderWidget(QWidget):
             self._failed_count += 1
             self._last_failed_msg = paper.delete_msg or "删除失败"
 
-        if not self._papers:
+        remaining_count = len(self._papers)
+        if remaining_count == 0:
             self._sync_sound_state()
             if self._failed_count > 0:
                 summary = (
@@ -1155,7 +1156,7 @@ class ShredderWidget(QWidget):
                 self._auto_dock_after_shred = False
                 self._dock_timer.start(AUTO_DOCK_DELAY_MS)
         else:
-            self._status_msg = f"正在放入文件 {len(self._papers)}"
+            self._status_msg = f"正在放入文件 {remaining_count}"
 
         self.update()
 
@@ -1356,15 +1357,18 @@ class ShredderWidget(QWidget):
 
         if self._hover_drop:
             painter.setPen(QPen(QColor("#34A853"), 2.1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(cx, cy), radius, radius)
+            painter.setPen(QPen(QColor(255, 255, 255, 210), 1.6))
+            painter.drawEllipse(QPointF(cx, cy), radius * 0.58, radius * 0.58)
         else:
             ring_grad = QLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius)
             ring_grad.setColorAt(0.00, QColor("#52D177"))
             ring_grad.setColorAt(0.45, QColor("#FFD43B"))
             ring_grad.setColorAt(1.00, QColor("#C93326"))
             painter.setPen(QPen(ring_grad, 1.8))
-
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(QPointF(cx, cy), radius, radius)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(cx, cy), radius, radius)
 
         if is_shredding:
             cols = [QColor("#34A853"), QColor("#FBBC05"), QColor("#EA4335"), QColor("#FFFFFF")]

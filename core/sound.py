@@ -113,6 +113,7 @@ class ShredSoundPlayer:
         self._mode = mode
         self._temp_path: str | None = None
         self._pulse_temp_path: str | None = None
+        self._stale_temp_paths: list[str] = []
 
         self._effect = QSoundEffect(parent)
         self._effect.setLoopCount(-1)
@@ -124,20 +125,34 @@ class ShredSoundPlayer:
 
         self._load_source(mode=mode)
 
-    @staticmethod
-    def _remove_file_quietly(path: str | None) -> None:
-        if path:
+    def _remove_file_quietly(self, path: str | None) -> None:
+        if not path:
+            return
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            if path not in self._stale_temp_paths:
+                self._stale_temp_paths.append(path)
+
+    def _flush_stale_temps(self) -> None:
+        if not self._stale_temp_paths:
+            return
+        remaining: list[str] = []
+        for p in self._stale_temp_paths:
             try:
-                if os.path.exists(path):
-                    os.remove(path)
+                if os.path.exists(p):
+                    os.remove(p)
             except OSError:
-                pass
+                remaining.append(p)
+        self._stale_temp_paths = remaining
 
     def _cleanup_temp_file(self) -> None:
         self._remove_file_quietly(self._temp_path)
         self._temp_path = None
         self._remove_file_quietly(self._pulse_temp_path)
         self._pulse_temp_path = None
+        self._flush_stale_temps()
 
     def _load_source(self, mode: str) -> None:
         was_playing = False
@@ -150,6 +165,7 @@ class ShredSoundPlayer:
 
         self._remove_file_quietly(self._temp_path)
         self._temp_path = None
+        self._flush_stale_temps()
 
         if self._custom_wav_path and os.path.isfile(self._custom_wav_path):
             wav_source_path = self._custom_wav_path
@@ -170,6 +186,7 @@ class ShredSoundPlayer:
         try:
             self._remove_file_quietly(self._pulse_temp_path)
             self._pulse_temp_path = None
+            self._flush_stale_temps()
             pitch = random.uniform(0.92, 1.08)
             tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
             tmp.write(_build_feed_pulse_wav_bytes(mode=self._mode, pitch_scale=pitch))

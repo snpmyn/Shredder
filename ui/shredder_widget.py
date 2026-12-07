@@ -395,9 +395,15 @@ class ShredderWidget(QWidget):
         else:
             self._expand_from_ball()
 
-    def _head_shell_rect(self) -> QRectF:
+    def _body_shell_rect(self) -> QRectF:
+        """统一连体机身外框（上部控制舱 + 底部托盘舱连为一体）"""
         w = float(self.width())
-        return QRectF(12.0, 10.0, w - 24.0, 256.0)
+        h = float(self.height())
+        return QRectF(12.0, 10.0, w - 24.0, h - 20.0)
+
+    def _head_shell_rect(self) -> QRectF:
+        body = self._body_shell_rect()
+        return QRectF(body.left(), body.top(), body.width(), 256.0)
 
     def _head_inner_rect(self) -> QRectF:
         shell = self._head_shell_rect()
@@ -455,11 +461,12 @@ class ShredderWidget(QWidget):
         return QRectF(row.left(), row.top(), bar_w, row.height())
 
     def _tray_shell_rect(self) -> QRectF:
+        body = self._body_shell_rect()
         head = self._head_shell_rect()
-        tray_w = head.width() - 24.0
-        tray_left = head.center().x() - tray_w / 2.0
-        tray_top = head.bottom() + 8.0
-        tray_bottom = float(self.height()) - 10.0
+        tray_w = body.width() - 16.0
+        tray_left = body.center().x() - tray_w / 2.0
+        tray_top = head.bottom() + 2.0
+        tray_bottom = body.bottom() - 8.0
         return QRectF(tray_left, tray_top, tray_w, max(130.0, tray_bottom - tray_top))
 
     def _tray_rect(self) -> QRectF:
@@ -694,24 +701,26 @@ class ShredderWidget(QWidget):
         painter.setPen(QColor("#FDE68A") if self._hover_drop else QColor("#E2E6F0"))
         painter.drawText(content_rect, Qt.AlignmentFlag.AlignCenter, self._status_msg)
 
-    def _draw_head_shell(self, painter: QPainter, shell: QRectF) -> QPainterPath:
-        frame_grad = QLinearGradient(shell.left(), shell.top(), shell.right(), shell.bottom())
+    def _draw_unified_body(self, painter: QPainter) -> QPainterPath:
+        """绘制连为一体的机箱与托盘外壳及上部控制面板"""
+        body = self._body_shell_rect()
+        frame_grad = QLinearGradient(body.left(), body.top(), body.right(), body.bottom())
         frame_grad.setColorAt(0.0, Theme.FRAME_TOP)
         frame_grad.setColorAt(0.35, Theme.FRAME_UPPER_MID)
         frame_grad.setColorAt(0.7, Theme.FRAME_LOWER_MID)
         frame_grad.setColorAt(1.0, Theme.FRAME_BOTTOM)
 
-        shell_path = QPainterPath()
-        shell_path.addRoundedRect(shell, Theme.SHELL_RADIUS, Theme.SHELL_RADIUS)
-        painter.fillPath(shell_path, frame_grad)
+        body_path = QPainterPath()
+        body_path.addRoundedRect(body, Theme.SHELL_RADIUS, Theme.SHELL_RADIUS)
+        painter.fillPath(body_path, frame_grad)
 
         painter.save()
-        painter.setClipPath(shell_path)
+        painter.setClipPath(body_path)
 
-        top_sheen = QLinearGradient(0, shell.top(), 0, shell.top() + 18.0)
+        top_sheen = QLinearGradient(0, body.top(), 0, body.top() + 18.0)
         top_sheen.setColorAt(0.0, Theme.FRAME_HIGHLIGHT)
         top_sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.fillRect(QRectF(shell.left(), shell.top(), shell.width(), 18.0), top_sheen)
+        painter.fillRect(QRectF(body.left(), body.top(), body.width(), 18.0), top_sheen)
 
         panel_rect = self._head_inner_rect()
         panel_grad = QLinearGradient(0, panel_rect.top(), 0, panel_rect.bottom())
@@ -737,15 +746,21 @@ class ShredderWidget(QWidget):
 
         painter.setPen(QPen(QColor("#0B0C0F"), 1.25))
         painter.drawPath(panel_path)
+
+        # 上下舱体过渡衔接线，体现连体机身的整体性
+        seam_y = self._head_shell_rect().bottom()
+        painter.setPen(QPen(QColor(255, 255, 255, 16), 1.0))
+        painter.drawLine(QPointF(body.left() + 16.0, seam_y), QPointF(body.right() - 16.0, seam_y))
+
         painter.restore()
 
         highlight_border = self._hover_drop or (self._pending_dock_edge is not None)
         border_col = Theme.FRAME_HOVER_BORDER if highlight_border else Theme.FRAME_BORDER
         painter.setPen(QPen(border_col, 1.7 if highlight_border else 1.35))
-        painter.drawPath(shell_path)
-        return shell_path
+        painter.drawPath(body_path)
+        return body_path
 
-    def _draw_lower_tray(self, painter: QPainter) -> QRectF:
+    def _draw_lower_tray(self, painter: QPainter, body_path: QPainterPath) -> QRectF:
         tray_shell = self._tray_shell_rect()
         shell_path = QPainterPath()
         shell_path.addRoundedRect(tray_shell, Theme.TRAY_RADIUS, Theme.TRAY_RADIUS)
@@ -756,7 +771,7 @@ class ShredderWidget(QWidget):
         painter.fillPath(shell_path, shell_grad)
 
         highlight_border = self._hover_drop or bool(self._papers)
-        painter.setPen(QPen(Theme.FRAME_HOVER_BORDER if highlight_border else Theme.FRAME_BORDER, 1.3))
+        painter.setPen(QPen(Theme.FRAME_HOVER_BORDER if highlight_border else Theme.FRAME_BORDER, 1.2))
         painter.drawPath(shell_path)
 
         tray_rect = self._tray_rect()
@@ -781,16 +796,17 @@ class ShredderWidget(QWidget):
 
         self._effect.draw(painter, tray_rect)
 
-        # 托盘玻璃视窗斜向高光层，增强立体精致感
+        # 连体机身贯穿斜向玻璃高光层
         painter.save()
-        painter.setClipPath(tray_path)
+        painter.setClipPath(body_path)
+        body_rect = self._body_shell_rect()
         glass_path = QPainterPath()
-        glass_path.moveTo(tray_rect.left() + tray_rect.width() * 0.12, tray_rect.top())
-        glass_path.lineTo(tray_rect.left() + tray_rect.width() * 0.42, tray_rect.top())
-        glass_path.lineTo(tray_rect.left() + tray_rect.width() * 0.22, tray_rect.bottom())
-        glass_path.lineTo(tray_rect.left() - tray_rect.width() * 0.08, tray_rect.bottom())
+        glass_path.moveTo(body_rect.left() + body_rect.width() * 0.14, body_rect.top())
+        glass_path.lineTo(body_rect.left() + body_rect.width() * 0.44, body_rect.top())
+        glass_path.lineTo(body_rect.left() + body_rect.width() * 0.24, body_rect.bottom())
+        glass_path.lineTo(body_rect.left() - body_rect.width() * 0.06, body_rect.bottom())
         glass_path.closeSubpath()
-        painter.fillPath(glass_path, QColor(255, 255, 255, 11))
+        painter.fillPath(glass_path, QColor(255, 255, 255, 9))
         painter.restore()
 
         return tray_rect
@@ -1386,8 +1402,7 @@ class ShredderWidget(QWidget):
             return
 
         w = float(self.width())
-        head_shell = self._head_shell_rect()
-        self._draw_head_shell(painter, head_shell)
+        body_path = self._draw_unified_body(painter)
 
         slot_rect = self._slot_rect()
         slot_grad = QLinearGradient(0, slot_rect.top(), 0, slot_rect.bottom())
@@ -1551,4 +1566,4 @@ class ShredderWidget(QWidget):
                 )
         painter.restore()
 
-        self._draw_lower_tray(painter)
+        self._draw_lower_tray(painter, body_path)

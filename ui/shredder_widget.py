@@ -20,7 +20,7 @@ from PySide6.QtGui import (
     QPen,
     QRadialGradient,
 )
-from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QWidget
+from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from core.sound import ShredSoundPlayer
 from core.wiper import can_delete_target, is_small_target, secure_delete_target
@@ -110,7 +110,7 @@ class ShredderWidget(QWidget):
         self._hover_effect_mode: str | None = None
         self._pressed_effect_mode: str | None = None
         self._papers: list[PaperItem] = []
-        self._status_msg: str = "拖入文件或文件夹，安全放入碎纸篓"
+        self._status_msg: str = "拖入文件或文件夹"
         self._led_color: QColor = Theme.LED_IDLE
 
         self._selector_thumb_x: float | None = None
@@ -197,7 +197,7 @@ class ShredderWidget(QWidget):
     def _reset_idle(self) -> None:
         if not self._papers and not self._is_closing:
             self._led_color = Theme.LED_IDLE
-            self._status_msg = "拖入文件或文件夹，安全放入碎纸篓"
+            self._status_msg = "拖入文件或文件夹"
             self.update()
 
     def _schedule_idle_reset(self, status_text: str | None = None, led_color: QColor | None = None) -> None:
@@ -458,16 +458,9 @@ class ShredderWidget(QWidget):
         max_h = max(32.0, panel.bottom() - row_top - 6.0)
         return QRectF(panel.left() + 12.0, row_top, panel.width() - 24.0, min(38.0, max_h))
 
-    def _pick_btn_rect(self) -> QRectF:
-        row = self._control_row_rect()
-        pick_w = 64.0
-        return QRectF(row.right() - pick_w, row.top(), pick_w, row.height())
-
     def _selector_bar_rect(self) -> QRectF:
         row = self._control_row_rect()
-        pick = self._pick_btn_rect()
-        bar_w = max(120.0, pick.left() - row.left() - 8.0)
-        return QRectF(row.left(), row.top(), bar_w, row.height())
+        return QRectF(row.left(), row.top(), row.width(), row.height())
 
     def _tray_shell_rect(self) -> QRectF:
         body = self._body_shell_rect()
@@ -501,8 +494,6 @@ class ShredderWidget(QWidget):
             return "close"
         if self._mode_btn_rect().contains(pos):
             return "mode"
-        if self._pick_btn_rect().contains(pos):
-            return "pick"
         return None
 
     def _hit_test_effect_mode(self, pos: QPointF) -> str | None:
@@ -516,13 +507,6 @@ class ShredderWidget(QWidget):
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
             self.unsetCursor()
-
-    def _pick_files_dialog(self) -> None:
-        if self._is_closing:
-            return
-        files, _ = QFileDialog.getOpenFileNames(self, "选择要粉碎的文件")
-        if files:
-            self._enqueue_paths(files)
 
     @staticmethod
     def _draw_top_button_base(
@@ -604,31 +588,6 @@ class ShredderWidget(QWidget):
         painter.setPen(cls._make_round_pen(1.45))
         painter.drawLine(inner.topLeft(), inner.bottomRight())
         painter.drawLine(inner.topRight(), inner.bottomLeft())
-
-    def _draw_pick_button(self, painter: QPainter, rect: QRectF) -> None:
-        hovered = self._hover_btn == "pick"
-        pressed = self._pressed_btn == "pick"
-        r = QRectF(rect)
-        if pressed:
-            r.translate(0.0, 1.0)
-
-        grad = QLinearGradient(0, r.top(), 0, r.bottom())
-        top_c = Theme.BTN_PICK_HOVER_TOP if hovered else Theme.BTN_PICK_TOP
-        bot_c = Theme.BTN_PICK_HOVER_BOT if hovered else Theme.BTN_PICK_BOT
-        if pressed:
-            top_c, bot_c = bot_c, top_c
-        grad.setColorAt(0.0, top_c)
-        grad.setColorAt(1.0, bot_c)
-
-        path = QPainterPath()
-        path.addRoundedRect(r, 6.0, 6.0)
-        painter.fillPath(path, grad)
-        painter.setPen(QPen(QColor("#F59E0B") if hovered else Theme.BTN_PICK_BORDER, 1.15))
-        painter.drawPath(path)
-
-        painter.setFont(QFont("Microsoft YaHei", 8, QFont.Weight.Bold))
-        painter.setPen(QColor("#FDE68A") if hovered else QColor("#D4D8E2"))
-        painter.drawText(r, Qt.AlignmentFlag.AlignCenter, "选文件")
 
     def _draw_top_led(self, painter: QPainter, center: QPointF, radius: float = 4.5) -> None:
         pulse = 0.5 + 0.5 * math.sin(self._clock.elapsed() * (0.014 if self._papers else 0.004))
@@ -936,10 +895,6 @@ class ShredderWidget(QWidget):
 
     def contextMenuEvent(self, event) -> None:
         menu = QMenu(self)
-        pick_act = QAction("选择文件粉碎…", self)
-        pick_act.triggered.connect(self._pick_files_dialog)
-        menu.addAction(pick_act)
-
         toggle_act = QAction(
             "切换到完整机身" if self._ball_mode else "吸附为边缘小球",
             self,
@@ -1080,10 +1035,6 @@ class ShredderWidget(QWidget):
                         return
                     if released_btn == "mode":
                         self.toggle_mode()
-                        return
-                    if released_btn == "pick":
-                        self.update()
-                        self._pick_files_dialog()
                         return
                 self.update()
 
@@ -1545,7 +1496,6 @@ class ShredderWidget(QWidget):
         self._draw_lcd_status(painter, lcd_rect)
 
         self._draw_surface_effect_selector(painter)
-        self._draw_pick_button(painter, self._pick_btn_rect())
 
         painter.save()
         feed_clip = QRectF(slot_rect.left(), 0.0, slot_rect.width(), slot_rect.height() + 26.0)
